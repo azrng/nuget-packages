@@ -360,3 +360,16 @@ NUL
 .zcode/
 tmp
 .ai-rule-feedback.md
+
+# AI rule 本地产物、AI 工具目录与本地调试文件（use-ai-rule 生成，勿提交）
+.ai-rule-profile.json
+use-ai-rule*
+.claude/
+.dotnet/
+.codex/
+.pi/
+.cursor/
+.codegraph/
+.learnings/
+.artifacts/
+.env
