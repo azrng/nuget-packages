@@ -153,6 +153,93 @@ public class SqlMigrationTests
     }
 
     [Fact]
+    public async Task SqlMigrationStartupFilter_MixedThreeAndFourSegmentVersions_OrderedBySegment()
+    {
+        // 3 段与 4 段混用：4 段补丁版本必须排在同前缀 3 段版本之后、下一 3 段版本之前
+        var state = new FakeDbState
+        {
+            CurrentVersion = "0.0.0",
+            VersionTableExists = true
+        };
+        var sqlRoot = CreateSqlDirectory(
+            ("version1.6.0.sql", "select 'apply 160';"),
+            ("version1.5.6.4.sql", "select 'apply 1564';"),
+            ("version1.5.6.sql", "select 'apply 156';"),
+            ("version1.5.7.sql", "select 'apply 157';"),
+            ("version1.5.6.1.sql", "select 'apply 1561';"));
+
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSqlMigrationService("main", options =>
+            {
+                options.ConnectionBuilder = _ => new FakeDbConnection(state);
+                options.SqlRootPath = sqlRoot;
+                options.VersionPrefix = "version";
+            }).AddAutoMigration();
+
+            using var provider = services.BuildServiceProvider();
+            var filter = provider.GetRequiredService<IStartupFilter>();
+            var appBuilder = new ApplicationBuilder(provider);
+
+            filter.Configure(_ => { })(appBuilder);
+
+            state.ExecutedCommands.Should().ContainInOrder(
+                "select 'apply 156';",
+                "select 'apply 1561';",
+                "select 'apply 1564';",
+                "select 'apply 157';",
+                "select 'apply 160';");
+            state.InsertedVersions.Should().Equal("1.5.6", "1.5.6.1", "1.5.6.4", "1.5.7", "1.6.0");
+        }
+        finally
+        {
+            Directory.Delete(sqlRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SqlMigrationStartupFilter_WhenCurrentIsHighThreeSegment_DoesNotRerunFourSegmentPatches()
+    {
+        // 当前版本 1.5.113（3 段）时，已执行的 1.5.6.x 补丁不得被重新选中；仅执行更新的 1.6.0
+        var state = new FakeDbState
+        {
+            CurrentVersion = "1.5.113",
+            VersionTableExists = true
+        };
+        var sqlRoot = CreateSqlDirectory(
+            ("version1.6.0.sql", "select 'apply 160';"),
+            ("version1.5.6.1.sql", "select 'apply 1561';"),
+            ("version1.5.113.sql", "select 'apply 15113';"));
+
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSqlMigrationService("main", options =>
+            {
+                options.ConnectionBuilder = _ => new FakeDbConnection(state);
+                options.SqlRootPath = sqlRoot;
+                options.VersionPrefix = "version";
+            }).AddAutoMigration();
+
+            using var provider = services.BuildServiceProvider();
+            var filter = provider.GetRequiredService<IStartupFilter>();
+            var appBuilder = new ApplicationBuilder(provider);
+
+            filter.Configure(_ => { })(appBuilder);
+
+            state.ExecutedCommands.Should().ContainInOrder("select 'apply 160';");
+            state.InsertedVersions.Should().Equal("1.6.0");
+        }
+        finally
+        {
+            Directory.Delete(sqlRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PgSqlDbVersionService_ValidatesCustomOrderByColumnWithoutInitSql()
     {
         var state = new FakeDbState();
@@ -268,6 +355,7 @@ public class SqlMigrationTests
 
     [Theory]
     [InlineData("1.2.3.1000")]
+    [InlineData("1.2.3.4.5")]
     [InlineData("1.2")]
     [InlineData("a.b.c")]
     [InlineData("-1.2.3")]

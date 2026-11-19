@@ -224,7 +224,10 @@ namespace Azrng.SqlMigration.Service
                 result = result * 1000 + num;
             }
 
-            return result;
+            // 3 段按第 4 段为 0 对齐（整体 ×1000），否则 3 段（3 位千进制）与 4 段（4 位千进制）
+            // 量纲不同，任何 4 段版本都会大于全部 3 段版本，导致已执行的补丁脚本被反复重跑、
+            // 且当前版本被记成 4 段后永久跳过后续 3 段脚本
+            return arr.Length == 3 ? result * 1000 : result;
         }
 
         /// <summary>
