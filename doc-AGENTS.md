@@ -1,7 +1,7 @@
 ---
 rule_id: doc-agents
-version: 3.1.0
-last_updated: 2026-11-03
+version: 3.5.0
+last_updated: 2026-11-13
 dependencies: [agents-root]
 ---
 
@@ -9,13 +9,13 @@ dependencies: [agents-root]
 
 ## 适用范围
 
-- 作用域：包公开 API 契约说明、包级 README / CHANGELOG / ARCHITECTURE、仓库级开发日志与评审记录维护
-- 触发场景：涉及契约说明、README / CHANGELOG / ARCHITECTURE 维护、方案记录或 devlog 时阅读
+- 作用域：包公开 API 契约说明、包级 README / CHANGELOG / ARCHITECTURE、仓库级开发日志与方案记录维护
+- 触发场景：涉及契约说明、包 README / CHANGELOG / ARCHITECTURE、方案记录或开发日志时阅读
 
 ### 常见任务入口
-- 更新字段、接口、DTO 或 schema：先看接口契约规范
-- 更新包使用说明或版本记录：先看根 `AGENTS.md`「NuGet 包变更记录」与下方文档目录约定
-- 更新通用说明或文档结构：先看文档更新要求与文档目录约定
+- 改公开 API（接口、DTO、Options、扩展方法）：先看「接口契约规范」
+- 更新包使用说明或版本记录：先看「包文档结构与版本记录」
+- 新增方案 / 迁移记录或开发日志：先看「文档目录约定」
 
 ---
 
@@ -31,11 +31,26 @@ dependencies: [agents-root]
 
 ### 契约要求
 
-- **唯一来源**：包的公开 API（公开接口如 `IStore` / `IHttpHelper`、DTO、配置项 / Options、扩展方法签名）与示例宿主项目的 Controller / DTO 公开定义；包公开 API 变更即破坏性变更口径见 `infra-AGENTS.md`「发布纪律」。
-- **验证方式**：包以测试项目 / 示例项目的真实调用与 XML 注释为准；宿主 Web API 通过 Swagger UI 展示和验证契约，不把 Swagger 文档本身当作手工维护源。
-- **变更规则**：契约变更时，必须先修改 DTO / 公开接口定义，再同步修改实现、数据映射、测试、README / CHANGELOG 版本记录与相关文档。
+- **唯一来源**：包的公开 API（公开接口、DTO、Options、扩展方法签名）与示例宿主的 Controller / DTO 公开定义；破坏性变更口径见 `backend-AGENTS.md`「包公开 API 契约」与 `infra-AGENTS.md`「发布纪律」。
+- **验证方式**：包以测试工程 / 示例宿主的真实调用与 XML 注释为准；宿主 Web API 通过 Swagger UI 展示和验证契约，不把 Swagger 文档本身当作手工维护源。
+- **变更规则**：契约变更时，必须先修改公开接口 / DTO 定义，再同步实现、测试、示例与 README / CHANGELOG 版本记录。
 - **回退规则**：实现过程发现契约缺口时，按 `collaboration-AGENTS.md` 的「纠错、回退与重构」回到契约变更流程，不在实现层绕过契约或临时补字段。
-- **文件结构建议**：按业务域拆分 DTO，避免将全部请求和响应堆叠在单个文件中。
+- **文件结构建议**：按业务域拆分 DTO 与契约文件，避免将全部请求和响应堆叠在单个文件中。
+
+---
+
+## 包文档结构与版本记录
+
+### 包目录文档
+- 每个包目录维护 `README.md`：项目定位、安装方式（含 `--version` 的安装命令）、主要用法、当前版本的简要变更
+- 版本历史持续增长、明显影响使用说明阅读时，将历史记录迁移到同目录 `CHANGELOG.md`；迁移保留原有条目，不因文档拆分改写发布事实
+- `CHANGELOG.md` 按版本号倒序维护，每个版本独立成节；README 只保留当前版本简要变更并指向 CHANGELOG
+- 包内部设计、数据流与技术决策放同目录 `ARCHITECTURE.md`（按需）；文档与代码冲突时代码为事实来源，文档随后修正
+- README 指向变更记录的链接使用绝对仓库 HTTPS 地址，确保包源页面渲染后可以直接访问仓库中的 `CHANGELOG.md`
+
+### 版本一致性
+- 发布或升版前核对三处一致：csproj `<Version>`、README 安装示例 `--version`、README / CHANGELOG 版本记录的最新版本号；不一致先改齐再进入发布
+- csproj 元数据口径：`<PackageReadmeFile>` 指向 `README.md`；`PackageProjectUrl` 指向项目文档入口，`RepositoryUrl` 指向代码仓库，不用变更记录替代包首页说明或项目主页
 
 ---
 
@@ -50,6 +65,9 @@ dependencies: [agents-root]
 
 文档同步是命中上述清单的任务的完成前置条件：置 `DONE` 前先比对本次改动，命中则在同一任务内更新文档，不得跨任务事后补录。优先更新已有文档，不新增重复说明。
 
+### 包仓库契约口径
+- 本形态不维护 `CON-` 契约草案库：包公开 API 是唯一事实来源（见「接口契约规范」），阶段 0 的 API 设计要点记入包目录 `ARCHITECTURE.md` 或 `doc/` 主题方案文件，不另建契约编号体系
+
 ### 文档目录约定
 
 本仓库文档按以下现状组织，新增文档放入对应位置，不另建平行目录体系：
@@ -58,7 +76,7 @@ dependencies: [agents-root]
 src/Shared/<Package>/
 ├── README.md          # 包说明：定位、安装、主要用法、当前版本简要变更
 ├── CHANGELOG.md       # 按需：版本历史增长影响 README 阅读时迁出（见根 AGENTS.md）
-└── ARCHITECTURE.md    # 按需：包内部设计、数据流与技术决策（已有约 27 个包维护）
+└── ARCHITECTURE.md    # 按需：包内部设计、数据流与技术决策
 
 doc/
 ├── devlog/            # 按任务开发日志，文件名含日期与主题
@@ -66,9 +84,9 @@ doc/
 └── <topic>.md         # 大型功能/迁移的方案记录（如 tika-dotnet-migration-plan.md），按需新增
 ```
 
-- 包对外契约与用法以包目录内 README 为入口，内部设计以 ARCHITECTURE.md 为准；两者与代码冲突时代码为事实来源，文档随后修正。
-- 需要为较大功能写方案 / 迁移计划时，直接在 `doc/` 下按主题命名新增文件，写清背景、方案、边界与验证方式即可，不强制模板和编号体系。
-- devlog 只记录当次任务事实（改动、验证、结论），不重复维护与 README / ARCHITECTURE 冲突的长期说明。
+- 包对外契约与用法以包目录内 README 为入口，内部设计以 ARCHITECTURE.md 为准；两者与代码冲突时代码为事实来源，文档随后修正
+- 需要为较大功能写方案 / 迁移计划时，直接在 `doc/` 下按主题命名新增文件，写清背景、方案、边界与验证方式即可，不强制模板和编号体系
+- devlog 只记录当次任务事实（改动、验证、结论），不重复维护与 README / ARCHITECTURE 冲突的长期说明
 
 ### 回顾分析记录格式
 - 适用场景：同类问题因规则缺口在同一任务中连续两次阻塞交付，或跨任务重复出现后，触发简短回顾分析时使用
