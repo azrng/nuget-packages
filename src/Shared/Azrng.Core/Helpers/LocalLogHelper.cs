@@ -287,7 +287,8 @@ namespace Azrng.Core.Helpers
         /// </summary>
         private static void Enqueue(LogEntry logEntry)
         {
-            // 先判上限再入队，保证队列长度不超过硬上限
+            // 先判上限再入队；检查与入队之间存在并发竞态，多线程同时通过检查时队列可能略超硬上限，
+            // 因此这是"近似上限"而非精确保证，仅用于防止内存无界增长
             if (Volatile.Read(ref _queuedLogCount) >= MaxQueueHardLimit)
             {
                 Interlocked.Increment(ref _droppedLogCount);
