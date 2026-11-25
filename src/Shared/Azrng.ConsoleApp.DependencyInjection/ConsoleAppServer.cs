@@ -79,7 +79,7 @@ public class ConsoleAppServer
                 // 默认日志 Provider：Console + Debug + ExtensionsLoggerProvider
                 loggingBuilder.AddConsole();
                 loggingBuilder.AddDebug();
-                loggingBuilder.AddProvider(new ExtensionsLoggerProvider());
+                loggingBuilder.AddProvider(new ExtensionsLoggerProvider(Configuration));
             }
             else
             {

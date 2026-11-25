@@ -107,6 +107,55 @@ public class ConsoleAppServerTests
     }
 
     [Fact]
+    public void ExtensionsLoggerProvider_ConfiguredDefaultLevel_OverridesGlobalMinimumLevel()
+    {
+        var originalLevel = CoreGlobalConfig.MinimumLevel;
+        try
+        {
+            CoreGlobalConfig.MinimumLevel = CoreLogLevel.Warning;
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Logging:LogLevel:Default"] = "Debug"
+                })
+                .Build();
+            var provider = new ExtensionsLoggerProvider(configuration);
+
+            var logger = (ExtensionsLogger)provider.CreateLogger("ConsoleApp");
+
+            // 配置节 Debug 优先于全局 Warning：Debug 应放行
+            logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Debug).Should().BeTrue();
+            logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Trace).Should().BeFalse();
+        }
+        finally
+        {
+            CoreGlobalConfig.MinimumLevel = originalLevel;
+        }
+    }
+
+    [Fact]
+    public void ExtensionsLoggerProvider_CategoryPrefixLevel_TakesPrecedenceOverDefault()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Debug",
+                ["Logging:LogLevel:MyApp"] = "Error"
+            })
+            .Build();
+        var provider = new ExtensionsLoggerProvider(configuration);
+
+        // 类别 MyApp.Sub 按最长前缀命中 MyApp=Error，而非 Default=Debug
+        var scopedLogger = (ExtensionsLogger)provider.CreateLogger("MyApp.Sub");
+        scopedLogger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Warning).Should().BeFalse();
+        scopedLogger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Error).Should().BeTrue();
+
+        // 未命中任何前缀的类别走 Default=Debug
+        var otherLogger = (ExtensionsLogger)provider.CreateLogger("OtherApp");
+        otherLogger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Debug).Should().BeTrue();
+    }
+
+    [Fact]
     public void PrintTitle_WritesDividerAndTitleToConsole()
     {
         var originalWriter = Console.Out;

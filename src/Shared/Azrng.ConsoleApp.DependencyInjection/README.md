@@ -77,6 +77,8 @@ await sp.RunAsync();
 ```
 
 > 注意：传入委托后默认 Provider（Console + Debug + ExtensionsLoggerProvider）不会自动添加，需在委托内自行配置。
+>
+> 本地文件日志（ExtensionsLoggerProvider）判级优先读取 `appsettings.json` 的 `Logging:LogLevel` 节（支持 `Default` 与按类别配置，如 `"Logging:LogLevel:MyApp": "Debug"`），与 Console 等其它 Provider 行为一致；该节未配置时回退 `Azrng.Core` 的 `CoreGlobalConfig.MinimumLevel`（默认 Information）。
 
 ### 绑定强类型选项配置（Configure）
 `Configure<TOption>` 封装了 `Services.Configure<TOption>(Configuration.GetSection(...))`，避免手写样板代码：
@@ -102,6 +104,10 @@ await using var sp = builder.Build<TempService>();
 
 ## 版本更新记录
 
+* 1.4.0
+  * `ExtensionsLogger`（本地文件日志）判级改为优先读取 `Logging:LogLevel` 配置节（支持 Default、精确类别与类别前缀匹配，与 Microsoft.Extensions.Logging 其它 Provider 语义对齐）；配置节未配置时回退 `CoreGlobalConfig.MinimumLevel`
+  * `ExtensionsLoggerProvider` 新增可选 `IConfiguration` 构造参数（传 null 保持旧行为）
+  * 移除 csproj 中无用的 `AllowUnsafeBlocks` 配置
 * 1.3.5
   * 新增 `ConfigureLogging(Action<ILoggingBuilder>?)` 委托重载，支持自定义日志 Provider（接入 Serilog 等），传 null 时保持默认行为
   * 新增 `Configure<TOption>` 便捷方法，封装 `Services.Configure<TOption>(Configuration.GetSection(...))`，支持链式调用

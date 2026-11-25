@@ -31,9 +31,15 @@ namespace Azrng.ConsoleApp.DependencyInjection.Logger
 
         private readonly string _categoryName;
 
-        public ExtensionsLogger(string categoryName)
+        /// <summary>
+        /// Logging:LogLevel 配置节解析出的该类别最低级别；null 表示未配置，回退 <see cref="CoreGlobalConfig.MinimumLevel"/>
+        /// </summary>
+        private readonly LogLevel? _configuredLevel;
+
+        public ExtensionsLogger(string categoryName, LogLevel? configuredLevel = null)
         {
             _categoryName = categoryName;
+            _configuredLevel = configuredLevel;
         }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull
@@ -43,7 +49,13 @@ namespace Azrng.ConsoleApp.DependencyInjection.Logger
 
         public bool IsEnabled(LogLevel logLevel)
         {
-            return logLevel != LogLevel.None && (int)logLevel >= (int)CoreGlobalConfig.MinimumLevel;
+            if (logLevel == LogLevel.None)
+                return false;
+
+            // 优先使用 Logging:LogLevel 配置节解析结果，与 MEL 其它 Provider 行为对齐；未配置时回退全局静态阈值
+            // Core.Enums.LogLevel 与 MEL LogLevel 数值一致，统一按 int 比较
+            var minimumLevel = _configuredLevel.HasValue ? (int)_configuredLevel.Value : (int)CoreGlobalConfig.MinimumLevel;
+            return (int)logLevel >= minimumLevel;
         }
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
