@@ -18,6 +18,7 @@
 
 | ID | 任务名称 | 状态 | 更新时间 |
 |----|----------|------|----------|
+| T179 | Azrng.Core LocalLogHelper 热路径同步刷盘整改：WriteMyLogs 纯入队、队列硬上限+丢弃计数、后台唤醒/优雅取消，升 2.1.0 | DONE | 2026-11-25 |
 | T178 | ConsoleApp.DI 健康检查整改：文件日志判级对齐 | DONE | 2026-11-25 |
 | T177 | Swashbuckle 环境变量缺失 NRE 修复发布 | DONE | 2026-11-25 |
 | T176 | AI 规则升级 3.1.0→3.5.0（dotnet-nuget-library 包仓库组合） | DONE | 2026-11-13 |

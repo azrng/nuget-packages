@@ -434,4 +434,44 @@ public class LocalLogHelperTests : IDisposable
     }
 
     #endregion
+
+    #region 队列溢出行为
+
+    [Fact]
+    public async Task WriteMyLogs_BurstBeyondWakeThreshold_FlushesAllWithoutThrowing()
+    {
+        // 超过唤醒阈值（1000）但未达硬上限（10000）：全部入队的日志必须能在 FlushAsync 后落盘
+        var first = $"Burst_First_{Guid.NewGuid():N}";
+        var last = $"Burst_Last_{Guid.NewGuid():N}";
+
+        Func<Task> act = async () =>
+        {
+            LocalLogHelper.WriteMyLogs("Info", first);
+            for (var i = 0; i < 1200; i++)
+                LocalLogHelper.WriteMyLogs("Info", $"Burst_{i}");
+            LocalLogHelper.WriteMyLogs("Info", last);
+            await LocalLogHelper.FlushAsync();
+        };
+
+        await act.Should().NotThrowAsync();
+        var content = GetLatestLogContent();
+        content.Should().Contain(last);
+        content.Should().Contain(first);
+    }
+
+    [Fact]
+    public async Task WriteMyLogs_BeyondHardLimit_DropsOverflowWithoutThrowing()
+    {
+        // 超过硬上限（10000）：溢出入队被丢弃并计数，不得抛异常或阻塞调用线程
+        Func<Task> act = async () =>
+        {
+            for (var i = 0; i < 10500; i++)
+                LocalLogHelper.WriteMyLogs("Info", $"Overflow_{i}");
+            await LocalLogHelper.FlushAsync();
+        };
+
+        await act.Should().NotThrowAsync();
+    }
+
+    #endregion
 }

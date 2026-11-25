@@ -968,49 +968,10 @@ public IResultModel<bool> Save()
 
 ## 📝 当前版本更新
 
-### 2.0.0
-- Snowflake 新增 WorkerId 配置、范围校验和生成后的切换保护
-- Snowflake 默认 WorkerId 由随机数改为机器标识（非回环 IPv4，无则机器名）稳定哈希 + 进程 Id（右移 2 位规避 Windows 进程 Id 按 4 对齐）派生，大幅降低多机/多进程默认值撞号导致雪花 Id 重复的概率，但不能保证唯一；分布式部署仍建议显式 `ConfigureWorkerId`
-- 修复 `PersonExtensions.GetSexByIdCard`：15 位身份证恒返回未知的缺陷，修正女性应返回 2（行为变更：原 18 位偶数返回 0 现返回 2）
-- 修复 `DictionaryExtension.GetColumnValueByName<T>` 对 Guid（含 `Guid?` 与 `Guid`）取值必抛 `InvalidCastException` 的问题，支持字符串形式 Guid 值
-- 修复 `ByteExtensions.GetContentType`/`GetFileSuffix`/`GetRandomFileName` 遇未登记文件头抛 `InvalidOperationException` 的问题，统一返回 null（行为变更：`GetRandomFileName` 返回类型改为 `string?`）
-- 修复 `ToFileByBytes`/`ToFile`/`ToFileAsync` 使用 `FileMode.OpenOrCreate` 不截断旧文件导致输出损坏的问题，改为 `FileMode.Create`
-- 修复 `FromBase64Decode` 非法输入抛 `FormatException` 的问题，按容错契约返回空串
-- 修复表达式合并工具（`Expressionable`/`PredicateExtensions`/`ExpressExtensions.MergeAnd`/`MergeOr`）参数替换器会错误替换嵌套 lambda（如 `Any`/`Where` 内层）参数导致表达式树非法的问题；`PredicateExpressionVisitor` 构造函数变更为 `(来源参数, 目标参数)` 或 `(来源参数集合, 目标参数)`（**破坏性变更**，同仓库 `Common.Db.Core` 内副本已同步修复）
-- `ChinaDateHelper.GetChinaDate` 增加 1900-2049 支持范围校验，越界抛 `ArgumentOutOfRangeException`（原为索引崩溃）
-- 修复 `RandomGenerator.GenerateIdCard` 指定女性时顺序码 999 加一产出 19 位非法身份证的问题
-- `DateTimeHelper.GetNetworkTime` 改用共享 `HttpClient`（10 秒超时），避免每次调用新建实例导致 socket 耗尽；新增 `SetNetworkTimeUrl` 支持更换接口地址（仅接受 http/https 绝对地址，非法地址前置抛 `ArgumentException`，避免 `GetNetworkTime` 被未捕获的 `UriFormatException` 打穿）
-- `TimerHelper.GetNetworkTime` 修复 NTP socket 异常路径句柄泄漏与 DNS 首地址为 IPv6 时的崩溃
-- 修复 `CsvHelper.DateTableToCsv` 写入异常时 `StreamWriter` 句柄泄漏
-- 修复 `IoExtensions.ToBytes`/`ToBytesAsync`/`ToFile`/`ToFileAsync` 单次 `Read` 当完整读取导致部分读流（网络流）数据截断的问题，改为循环读满
-- `IoExtensions.ToBytesFromFileAsync`/`ToBytesAsync` 返回类型由可空 `Task<T>?` 修正为 `Task<T>`（async 方法不会返回 null 任务，仅可空性标注修正，无行为变更），消除调用方 `await` 处的可空警告
-- `LocalLogHelper` 写盘链路全量 `ConfigureAwait(false)`，消除同步日志 API（`WriteMyLogs`/`LogTrace` 等）在同步上下文下的死锁风险
-- `TaskHelper.RunTimeLimitAsync` 由 `task.Wait` 同步阻塞改为 `Task.WhenAny` 异步等待，失败传播原始异常（行为变更：不再包装为 `AggregateException`），修复超时后 `CancellationTokenSource` 不释放；任务先完成时立即取消释放超时计时器（原 `Task.Delay` 悬空占用计时器直至超时满），并移除对 func 不可达的取消令牌传递
-- 重试任务（`Retry`/`HandleAsDefaultWhenException`）耗尽后携带原始异常作为 `InnerException`（原仅拼接消息文本）；取消异常（`OperationCanceledException`）不再被 `WhenCatch<Exception>` 吞掉转默认值或参与重试（行为变更：显式声明 `WhenCatch<OperationCanceledException>` 不受影响）
-- 语义统一（行为变更）：`OrderBy(params SortContent[])` 多字段排序改为首键为主、后续 ThenBy（原为最后一个键为主，与 `FiledOrderParam[]` 版语义相反）；`GetTargetTimeStart/End` 的 Week 周日归入当周（原平移到下周一/下周日）；`CronHelper.Week/Month/Year` 统一输出 Quartz 6 字段（原为 5 字段，周数字按 Quartz 约定 1=周日）
-- 异常 ErrorCode 统一（行为变更）：`ForbiddenException` 全部构造为 403（原无参 401）；`LogicBusinessException`/`ParameterException` 带 inner 构造为 400（原 500）；`NotFoundException` 全部构造为 404（原无参 500）；`BaseException` 新增 `(code, message, innerException)` 三参构造；`RetryMarkException.ThrowIfNull` 改抛自身类型（原误抛 `ParameterException`）
-- 文化稳定性：`ToFormatString` 统一 InvariantCulture（it-IT 等文化下时间分隔符不再漂移为 "."）；`DoubleExtension.ToNoZeroString`、`GetFileFormatSize`、`GetFileCode` 补 InvariantCulture
-- 舍入文档如实化：`ToStandardString` 明确为银行家舍入（四舍六入五成双），并修复测试用例中 double 字面量精度问题（该问题曾导致历史版本 1 例测试失败）
-- `CodeTimerHelper`：`iteration<1` 抛 `ArgumentOutOfRangeException`（原除零崩溃）；非 Windows 平台跳过 kernel32 CPU 采样（原 `DllNotFoundException`）；移除静态构造中设置进程 High 优先级且从不恢复的副作用；`IAction` 重载委托 `ActionDelegate` 版消除重复实现
-- `IpHelper.ToLongFromIp` 改用 `IPAddress.TryParse` + 四段校验，非法输入抛 `ArgumentException`（原对 null/段数不足/非数字分别抛 NRE/IndexOutOfRange/FormatException）
-- `SqlHelper` 高风险模式拼写修正：`sp_executeexternalcript` → `sp_execute_external_script`（该项检测原本永不命中）
-- `GetQueryPageResult` 对 `PageSize<=0` 防御性返回 `TotalPage=0`（原产生 Infinity/负数垃圾值）
-- `TaskHelper.TryWaitAsync` 先执行后等待，超时窗口小于 1 秒时保证 func 至少执行一次（原一次不执行直接返回超时）
-- 清理死代码：`ChinaDateHelper.Lunar`（与 `CalElement` 重复且含必抛构造）、`EnumHelper` 私有 `GetDescription`、`ByteExtensions.ToInt32` 重复长度检查、`MimeExtensions` 大写 `.IVF` 死条目；`GetTimestamp` 的 Obsolete 补充提示消息
-- 文档承诺如实化：`ToStandardString` 等注释明确为银行家舍入（原注释“四舍五入”与 Math.Round 默认行为不符）
-- 修复 `DataTableExtensions.ToEntity` 多行表静默覆盖为最后一行的问题，明确取首行语义（行为变更）；转换支持 Guid/枚举列（原 `Convert.ChangeType` 必抛）并统一 InvariantCulture
-- `ObjectExtensions.ToUrlParameter` 键值 URL 编码（原值含 & = 中文时产出错位 query 串）
-- `IListExtensions.ToDataTable(hasColumns: false)` 返回空表结构（行为变更：原走 `LoadDataRow` 意外抛 `ArgumentException`）
-- `ExpressExtensions.MarkEqual` 与 null 值对象比较、`TProp` 无属性时抛明确 `ArgumentException`（原抛晦涩的表达式构建异常）
-- `TaskHelper`/`CollectionHelper`/`ObjectHelper` 移除数据处理路径上的 `Console` 输出（行为变更：帮助类不再向控制台刷屏）
-- `StringExtension`：`IsBool` 支持 "true"/"false"/"no"；`ToBytesFromHexString` 空串返回空数组（原返回含单字节的数组）
-- `GuardClause` 空集合校验改用 `MoveNext`，不再消费一次性枚举的首个元素
-- `EnumerableExtensions.ToPage` 大 pageIndex 乘法溢出防护
-- `QueryableExtensions` 修正误导性参数报告（无效属性名/排序参数改抛 `ArgumentException` 并指向正确参数）
-- `AssemblyHelper`：引用链加载失败跳过不中断；`GetType` 未找到类型抛明确异常；`GetStringType` 校验输入格式
-- `HtmlHelper.HtmlToText`：script/style 正则加 Singleline（多行块的 JS/CSS 不再残留在文本里）；HTML 实体还原为对应字符（原替换为空串，`R&amp;D` 会变成 `RD`）（行为变更）
-- 清理死代码：`CompressHelper`/`JsonExtensions` 大段注释尸体
-- 补充上述修复的单元测试
+### 2.1.0
+- 修复 `LocalLogHelper` 同步写日志（`WriteMyLogs`/`LogTrace` 等）在队列积压时于调用线程同步刷盘的阻塞点：同步入口改为仅入队立即返回，刷盘统一由后台任务完成（行为变更：同步 API 不再保证返回时日志已尝试落盘，需要立即落盘用 `FlushAsync`）
+- `LocalLogHelper` 新增队列硬上限 10000：超限丢弃新日志并计数，刷盘时输出丢弃汇总，防止磁盘不可写时内存无界增长
+- `LocalLogHelper` 后台刷盘支持阈值唤醒与进程退出优雅取消，退出刷盘增加 5 秒有界等待
 
 ## 📄 许可证
 
