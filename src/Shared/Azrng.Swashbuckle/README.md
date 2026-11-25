@@ -150,6 +150,7 @@ Swagger UI 会自动显示文件上传界面，无需额外配置。
 
 * 0.5.0
   * 新增文件上传支持 (IFormFile/IFormFileCollection)
+  * 修复 `UseDefaultSwagger(onlyDevelopmentEnabled: true)` 在 `ASPNETCORE_ENVIRONMENT` 未设置时抛出 NullReferenceException 的问题（环境变量缺失时视为非开发环境，直接跳过 Swagger）
 * 0.4.0
   * 更新Jwt授权操作
 * 0.3.0

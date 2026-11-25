@@ -18,8 +18,8 @@
 
 | ID | 任务名称 | 状态 | 更新时间 |
 |----|----------|------|----------|
+| T177 | Swashbuckle 环境变量缺失 NRE 修复发布 | DONE | 2026-11-25 |
 | T176 | AI 规则升级 3.1.0→3.5.0（dotnet-nuget-library 包仓库组合） | DONE | 2026-11-13 |
-| T168 | Azrng.Core 审查问题批次2修复（P1） | DONE | 2026-11-11 |
 | T169 | Azrng.Core 审查问题批次3修复（P2 语义与清理） | DONE | 2026-11-12 |
 | T170 | Azrng.Core 审查后续单点修复（D1-D6） | DONE | 2026-11-12 |
 | T171 | AspNetCore.Core 测试 net6.0 编译修复 | DONE | 2026-11-12 |
