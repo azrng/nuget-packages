@@ -1,5 +1,11 @@
 # Azrng.SettingConfig.BasicAuthorization 变更记录
 
+## 1.3.1
+
+- 依赖 SettingConfig 1.5.1，管理页面和配置 API 使用相同的 Basic 认证策略。
+- 修复 HTTPS 重定向被覆盖为 401 的问题，保留请求路径前缀和查询参数。
+- 从宿主获取日志服务，使用已验证的登录名记录配置操作人，不替换宿主身份。
+
 ## 1.3.0
 
   * 🚀 **重大更新**：适配 Azrng.SettingConfig 1.4.0 重大版本

@@ -5,7 +5,7 @@
 ## 安装
 
 ```bash
-dotnet add package SettingConfig --version 1.5.0
+dotnet add package SettingConfig --version 1.5.1
 ```
 
 ## 注册与路由
@@ -75,6 +75,6 @@ await config.UpdateConfigContentAsync("feature.enabled", "false");
 
 ## 版本
 
-1.5.0 增加业务回调与泛型注册。[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig/CHANGELOG.md)
+1.5.1 统一管理页面与 API 授权，修复配置写入后的缓存失效、删除校验、历史还原和 JSON 复制。升级前请检查缺失配置的异常处理和旧库触发器更新权限。
 
-本分支尚未发布的修复涵盖管理 API 授权、缓存一致性、删除校验、筛选总数、初始化和页面数据绑定。以上用法说明包含这些修复。
+[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig/CHANGELOG.md)

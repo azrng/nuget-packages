@@ -5,10 +5,10 @@
 ## 安装
 
 ```bash
-dotnet add package Azrng.SettingConfig.BasicAuthorization --version 1.3.0
+dotnet add package Azrng.SettingConfig.BasicAuthorization --version 1.3.1
 ```
 
-该项目引用主包 [SettingConfig](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig/README.md)。使用本分支的修复时请同时构建两个项目。
+安装时会自动引入主包 [SettingConfig](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig/README.md) 1.5.1 或更高版本。
 
 ## 接入
 
@@ -61,6 +61,6 @@ app.Run();
 
 ## 版本
 
-1.3.0 适配主包的管理界面。[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig.BasicAuthorization/CHANGELOG.md)
+1.3.1 配合主包统一页面与 API 认证，修复 HTTPS 重定向，并接入宿主日志与配置操作人记录。
 
-本分支尚未发布的修复涵盖配置 API 授权、HTTPS 重定向、日志接入和操作人记录。以上说明包含这些修复。
+[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig.BasicAuthorization/CHANGELOG.md)

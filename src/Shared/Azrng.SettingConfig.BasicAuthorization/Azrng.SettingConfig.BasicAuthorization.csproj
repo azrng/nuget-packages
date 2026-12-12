@@ -6,7 +6,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <Authors>Azrng</Authors>
         <Copyright>版权归Azrng所有</Copyright>
-        <Version>1.3.0</Version>
+        <Version>1.3.1</Version>
         <Description>SettingConfig的Basic认证扩展</Description>
         <PackageId>Azrng.SettingConfig.BasicAuthorization</PackageId>
         <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
