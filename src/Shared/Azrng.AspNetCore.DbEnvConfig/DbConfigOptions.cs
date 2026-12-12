@@ -27,7 +27,18 @@ public class DbConfigOptions
     /// <example>
     /// "system_config" 或 "config.system_config"
     /// </example>
-    public string TableName { get; set; } = "config.system_config";
+    public string TableName
+    {
+        get => _tableName;
+        set
+        {
+            _tableName = value;
+            Schema = null;
+            FullTableName = null;
+        }
+    }
+
+    private string _tableName = "config.system_config";
 
     /// <summary>
     /// 获取完整表名
@@ -90,22 +101,19 @@ public class DbConfigOptions
             throw new ArgumentException("数据库配置所属表不能为空", nameof(TableName));
         }
 
-        var arr = TableName.Split('.');
-        if (arr.Length > 2)
+        // 定时器以毫秒为单位。注册时校验，避免后台任务启动后才失败。
+        if (ReloadOnChange && (ReloadInterval.TotalMilliseconds < 1 || ReloadInterval.TotalMilliseconds > uint.MaxValue - 1))
+            throw new ArgumentOutOfRangeException(nameof(ReloadInterval), "刷新间隔超出定时器支持的范围");
+
+        var arr = (FullTableName ?? TableName).Split('.', StringSplitOptions.TrimEntries);
+        if (arr.Length > 2 || arr.Any(string.IsNullOrWhiteSpace))
         {
             throw new ArgumentException("表名称格式错误，应该是 'table' 或 'schema.table'", nameof(TableName));
         }
 
-        if (arr.Length == 2)
-        {
-            Schema = arr[0];
-            TableName = arr[1];
-            FullTableName = $"{Schema}.{TableName}";
-        }
-        else
-        {
-            FullTableName = TableName;
-        }
+        Schema = arr.Length == 2 ? arr[0] : null;
+        _tableName = arr[^1];
+        FullTableName = string.Join(".", arr);
 
         if (string.IsNullOrWhiteSpace(ConfigKeyField))
         {

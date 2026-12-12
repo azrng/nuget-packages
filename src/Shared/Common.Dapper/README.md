@@ -25,7 +25,7 @@ Install-Package Common.Dapper
 或通过 .NET CLI:
 
 ```
-dotnet add package Common.Dapper --version 0.2.0
+dotnet add package Common.Dapper --version 0.2.1
 ```
 
 ### 使用方法
@@ -123,7 +123,9 @@ public async Task<PagedResult<User>> GetUsersPagedAsync(int pageIndex, int pageS
 
 #### 事务处理
 
-仓储在事务结束时关闭自己打开的连接。调用方已打开的连接仍由调用方管理。业务或提交失败时，即使请求已经取消，仓储仍会尝试回滚。回滚失败会单独记录，调用方收到原始异常。
+同步入口只接受同步委托，传入异步方法或返回 Task、ValueTask 的委托会抛出 ArgumentException。异步操作请使用 `ExecuteInTransactionAsync` 并等待回调中的每个命令。支持取消的异步入口在执行回调前和提交前检查令牌，回调内的 SQL 命令请单独传递同一令牌。
+
+仓储在事务结束时关闭自己打开的连接。调用方已打开的连接仍由调用方管理。业务或提交失败时，即使请求已经取消，仓储仍会尝试回滚。回滚、释放或关闭连接时的次要异常会单独记录，调用方仍收到原始异常。已经提交后发生的清理错误会传给调用方，请勿盲目重试。
 
 ```csharp
 // 无返回值的事务
@@ -208,6 +210,9 @@ var (users, orders, products) = await _dapperRepository.QueryMultipleAsync<User,
 - `ExecuteInTransactionAsync<TResult>` - 在事务中执行操作并返回结果（异步）
 
 ### 版本更新记录
+
+* 0.2.1
+  * 修复同步事务误接收异步委托、兼容驱动忽略取消令牌，以及清理异常掩盖业务或提交异常的问题。
 
 * 0.2.0
   * 支持查询的时候输出执行sql以及查询结果

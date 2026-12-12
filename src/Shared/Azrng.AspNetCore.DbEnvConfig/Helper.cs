@@ -8,16 +8,6 @@ namespace Azrng.AspNetCore.DbEnvConfig;
 internal static class Helper
 {
     /// <summary>
-    /// 深拷贝字典
-    /// </summary>
-    /// <param name="dict">要拷贝的字典</param>
-    /// <returns>字典的深拷贝副本</returns>
-    public static IDictionary<string, string?> Clone(this IDictionary<string, string?> dict)
-    {
-        return new Dictionary<string, string?>(dict, StringComparer.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// 检测两个字典是否发生变化
     /// </summary>
     /// <param name="oldDict">旧字典</param>

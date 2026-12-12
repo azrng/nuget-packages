@@ -3,8 +3,6 @@ using Azrng.EFCore.AutoAudit.Domain;
 using Azrng.EFCore.AutoAudit.Test.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Xunit.Abstractions;
 
 namespace Azrng.EFCore.AutoAudit.Test;
 
@@ -13,24 +11,15 @@ namespace Azrng.EFCore.AutoAudit.Test;
 /// </summary>
 public class SampleTest
 {
-    private readonly ITestOutputHelper _testOutputHelper;
-
-    public SampleTest(ITestOutputHelper testOutputHelper)
-    {
-        _testOutputHelper = testOutputHelper;
-    }
-
     [Fact]
     public void DefaultAddAndRemove()
     {
         var services = new ServiceCollection();
 
-        //services.AddLogging(builder => builder.AddSimpleConsole());
-
         // 添加业务数据库
         services.AddDbContext<TestDbContext>((provider, options) =>
         {
-            options.UseSqlite("Data Source=AutoAuditTest2.db");
+            options.UseSqlite("Data Source=:memory:");
             options.AddAuditInterceptor(provider);
         });
 
@@ -38,8 +27,8 @@ public class SampleTest
         services.AddEFCoreAutoAudit(builder =>
         {
             builder // .WithStore<AuditFileStore>() // 自定义存储
-                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=d:\\db\\AutoAudit.db"); });
-        }, DatabaseType.PostgresSql);
+                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=:memory:"); });
+        }, DatabaseType.Sqlite);
         using var serviceProvider = services.BuildServiceProvider();
 
         using var scope = serviceProvider.CreateScope();
@@ -47,7 +36,10 @@ public class SampleTest
 
         // 添加 查询  删除
 
-        context.Database.EnsureDeleted();
+        var auditDb = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
+        auditDb.Database.OpenConnection();
+        auditDb.Database.EnsureCreated();
+        context.Database.OpenConnection();
         context.Database.EnsureCreated();
         context.TestEntities.Add(new TestEntity { Name = "test1", CreatedAt = DateTimeOffset.Now });
         context.SaveChanges();
@@ -61,6 +53,9 @@ public class SampleTest
         // 查询审计记录表
         var auditRecordsContext = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
         var auditRecords = auditRecordsContext.AuditRecords.AsNoTracking().ToArray();
-        _testOutputHelper.WriteLine(auditRecords.Length.ToString());
+        Assert.Equal(2, auditRecords.Length);
+        Assert.Contains(auditRecords, r => r.OperationType == DataOperationType.Add);
+        Assert.Contains(auditRecords, r => r.OperationType == DataOperationType.Delete);
+        Assert.All(auditRecords, r => Assert.Equal("{\"id\":1}", r.ObjectId));
     }
 }

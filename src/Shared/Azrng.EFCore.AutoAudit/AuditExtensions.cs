@@ -1,4 +1,6 @@
-﻿using System.Linq.Expressions;
+﻿using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Linq.Expressions;
 using Azrng.EFCore.AutoAudit.Domain;
 using Azrng.EFCore.AutoAudit.Service;
 using Microsoft.EntityFrameworkCore;
@@ -21,11 +23,14 @@ public static class AuditExtensions
     public static IAuditConfigBuilder WithAuditRecordsDbContextStore(this IAuditConfigBuilder configBuilder,
                                                                      Action<DbContextOptionsBuilder> optionsConfigure)
     {
-        // 注册审计数据库上下文
+        // 审计上下文构造函数兼容了非泛型选项，注册时明确指定类型，避免误用后注册的业务库。
+        configBuilder.Services.TryAddScoped(sp => new AuditRecordsDbContext(
+            sp.GetRequiredService<DbContextOptions<AuditRecordsDbContext>>()));
         configBuilder.Services.AddDbContext<AuditRecordsDbContext>(optionsConfigure);
 
         // 注册审计存储服务为基于 DbContext 的实现
         configBuilder.WithStore<AuditRecordsDbContextStore>();
+        configBuilder.Services.TryAddEnumerable(ServiceDescriptor.Transient<IStartupFilter, AutoAuditStartupFilter>());
         return configBuilder;
     }
 
@@ -96,7 +101,8 @@ public static class AuditExtensions
         var propertyName = propertyExpression.GetMemberName();
 
         // 设置属性过滤器，跳过指定的属性
-        configBuilder.WithPropertyFilter((_, propertyEntry) => propertyEntry.Metadata.Name != propertyName);
+        configBuilder.WithPropertyFilter((entity, property) =>
+            entity.Entity is not TEntity || property.Metadata.Name != propertyName);
         return configBuilder;
     }
 
@@ -137,7 +143,6 @@ public static class AuditExtensions
                                                    string columnName)
     {
         // 设置属性过滤器，跳过指定表中的指定列
-        // 使用 || 运算符：只要表名匹配或列名匹配就忽略
         configBuilder.WithPropertyFilter((entityEntry, propertyEntry) =>
         {
             var currentTableName = entityEntry.Metadata.GetTableName();

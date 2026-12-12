@@ -28,15 +28,8 @@ builder.Services.AddEntityFrameworkFactory<OpenDbContext>(config =>
        }, x =>
        {
            x.MigrationsAssembly(migrationsAssembly);
-       })
+       }, (provider, options) => options.AddAuditInterceptor(provider))
        .AddBlazorUnitOfWork<OpenDbContext>();
-
-// // 添加业务数据库
-// builder.Services.AddDbContext<OpenDbContext>((provider, options) =>
-// {
-//     options.UseNpgsql(conn);
-//     options.AddAuditInterceptor(provider);
-// });
 
 // 添加审计
 builder.Services.AddEFCoreAutoAudit(config =>

@@ -1,8 +1,8 @@
-﻿using Azrng.Core.Model;
+﻿using Azrng.EFCore.AutoAudit.Domain;
+using Azrng.Core.Model;
 using Azrng.EFCore.AutoAudit.Test.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace Azrng.EFCore.AutoAudit.Test;
 
@@ -12,12 +12,10 @@ public class IgnoreEntityTest
     public void IgnoreEntity1()
     {
         var services = new ServiceCollection();
-        //services.AddLogging(builder => builder.AddSimpleConsole());
-
         // 添加业务数据库
         services.AddDbContext<TestDbContext>((provider, options) =>
         {
-            options.UseSqlite($"Data Source={Guid.NewGuid()}.db");
+            options.UseSqlite("Data Source=:memory:");
             options.AddInterceptors(provider.GetRequiredService<AuditInterceptor>());
         });
 
@@ -25,8 +23,8 @@ public class IgnoreEntityTest
         services.AddEFCoreAutoAudit(builder =>
         {
             builder.IgnoreEntity<Test2Entity>()
-                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=d:\\db\\AutoAudit.db"); });
-        }, DatabaseType.PostgresSql);
+                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=:memory:"); });
+        }, DatabaseType.Sqlite);
         using var serviceProvider = services.BuildServiceProvider();
 
         using var scope = serviceProvider.CreateScope();
@@ -34,7 +32,10 @@ public class IgnoreEntityTest
 
         // 添加 查询  删除
 
-        context.Database.EnsureDeleted();
+        var auditDb = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
+        auditDb.Database.OpenConnection();
+        auditDb.Database.EnsureCreated();
+        context.Database.OpenConnection();
         context.Database.EnsureCreated();
         context.TestEntities.Add(new TestEntity { Name = "test1", CreatedAt = DateTimeOffset.Now });
         context.SaveChanges();
@@ -47,18 +48,19 @@ public class IgnoreEntityTest
             context.TestEntities.Remove(entity);
             context.SaveChanges();
         }
+        var records = auditDb.AuditRecords.AsNoTracking().ToList();
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Equal("test", r.TableName));
     }
 
     [Fact]
     public void IgnoreEntity2()
     {
         var services = new ServiceCollection();
-        //services.AddLogging(builder => builder.AddSimpleConsole());
-
         // 添加业务数据库
         services.AddDbContext<TestDbContext>((provider, options) =>
         {
-            options.UseSqlite($"Data Source={Guid.NewGuid()}.db");
+            options.UseSqlite("Data Source=:memory:");
             options.AddInterceptors(provider.GetRequiredService<AuditInterceptor>());
         });
 
@@ -66,8 +68,8 @@ public class IgnoreEntityTest
         services.AddEFCoreAutoAudit(builder =>
         {
             builder.IgnoreEntity(typeof(Test2Entity))
-                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=d:\\db\\AutoAudit.db"); });
-        }, DatabaseType.PostgresSql);
+                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=:memory:"); });
+        }, DatabaseType.Sqlite);
         using var serviceProvider = services.BuildServiceProvider();
 
         using var scope = serviceProvider.CreateScope();
@@ -75,7 +77,10 @@ public class IgnoreEntityTest
 
         // 添加 查询  删除
 
-        context.Database.EnsureDeleted();
+        var auditDb = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
+        auditDb.Database.OpenConnection();
+        auditDb.Database.EnsureCreated();
+        context.Database.OpenConnection();
         context.Database.EnsureCreated();
         context.TestEntities.Add(new TestEntity { Name = "test1", CreatedAt = DateTimeOffset.Now });
         context.SaveChanges();
@@ -88,18 +93,19 @@ public class IgnoreEntityTest
             context.TestEntities.Remove(entity);
             context.SaveChanges();
         }
+        var records = auditDb.AuditRecords.AsNoTracking().ToList();
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Equal("test", r.TableName));
     }
 
     [Fact]
     public void IgnoreEntity3()
     {
         var services = new ServiceCollection();
-        //services.AddLogging(builder => builder.AddSimpleConsole());
-
         // 添加业务数据库
         services.AddDbContext<TestDbContext>((provider, options) =>
         {
-            options.UseSqlite($"Data Source={Guid.NewGuid()}.db");
+            options.UseSqlite("Data Source=:memory:");
             options.AddInterceptors(provider.GetRequiredService<AuditInterceptor>());
         });
 
@@ -107,8 +113,8 @@ public class IgnoreEntityTest
         services.AddEFCoreAutoAudit(builder =>
         {
             builder.IgnoreTable("test2")
-                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=d:\\db\\AutoAudit.db"); });
-        }, DatabaseType.PostgresSql);
+                .WithAuditRecordsDbContextStore(options => { options.UseSqlite("Data Source=:memory:"); });
+        }, DatabaseType.Sqlite);
         using var serviceProvider = services.BuildServiceProvider();
 
         using var scope = serviceProvider.CreateScope();
@@ -116,7 +122,10 @@ public class IgnoreEntityTest
 
         // 添加 查询  删除
 
-        context.Database.EnsureDeleted();
+        var auditDb = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
+        auditDb.Database.OpenConnection();
+        auditDb.Database.EnsureCreated();
+        context.Database.OpenConnection();
         context.Database.EnsureCreated();
         context.TestEntities.Add(new TestEntity { Name = "test1", CreatedAt = DateTimeOffset.Now });
         context.SaveChanges();
@@ -129,5 +138,8 @@ public class IgnoreEntityTest
             context.TestEntities.Remove(entity);
             context.SaveChanges();
         }
+        var records = auditDb.AuditRecords.AsNoTracking().ToList();
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Equal("test", r.TableName));
     }
 }

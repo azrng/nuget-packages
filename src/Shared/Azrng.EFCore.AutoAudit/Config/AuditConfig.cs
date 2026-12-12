@@ -9,16 +9,16 @@ namespace Azrng.EFCore.AutoAudit.Config;
 public static class AuditConfig
 {
     /// <summary>
-    /// 审计选项配置
+    /// 保留旧的进程级手动开关，各容器的过滤器和用户解析器独立保存。
     /// </summary>
-    internal static AuditConfigOptions Options = new();
+    internal static volatile bool AuditEnabled = true;
 
     /// <summary>
     /// 启用审计
     /// </summary>
     public static void EnableAudit()
     {
-        Options.AuditEnabled = true;
+        AuditEnabled = true;
     }
 
     /// <summary>
@@ -26,7 +26,7 @@ public static class AuditConfig
     /// </summary>
     public static void DisableAudit()
     {
-        Options.AuditEnabled = false;
+        AuditEnabled = false;
     }
 
     /// <summary>
@@ -43,8 +43,12 @@ public static class AuditConfig
 
         var builder = new AuditConfigBuilder(services);
         configAction.Invoke(builder);
-        Options = builder.Build();
-
-        Options.DatabaseType = databaseType;
+        services.AddSingleton(sp =>
+        {
+            var options = builder.Build();
+            options.DatabaseType = databaseType;
+            options.RootProvider = sp;
+            return options;
+        });
     }
 }

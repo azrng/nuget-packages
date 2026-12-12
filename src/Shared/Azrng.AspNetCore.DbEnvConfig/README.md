@@ -24,7 +24,7 @@ Install-Package Azrng.AspNetCore.DbEnvConfig
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.AspNetCore.DbEnvConfig
+dotnet add package Azrng.AspNetCore.DbEnvConfig --version 2.0.1
 ```
 
 ### 使用方法
@@ -74,7 +74,7 @@ CREATE TABLE config.system_config (
 );
 ```
 
-如果需要自定义表结构，可以实现 [IScriptService](file:///C:/Work/gitee/nuget-packages/src/Shared/Azrng.AspNetCore.DbEnvConfig/IScriptService.cs#L3-L23) 接口并传入：
+如果需要自定义表结构，可以实现 [IScriptService](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.AspNetCore.DbEnvConfig/IScriptService.cs) 接口并传入：
 
 ```c#
 builder.Configuration.AddDbConfiguration(
@@ -105,7 +105,7 @@ builder.Configuration.AddDbConfiguration(
 3. JSON 对象：
    ```
    Key: "Database"
-   Value: "{\"ConnectionString\": \"...\, \"Timeout\": 30}"
+   Value: "{\"ConnectionString\": \"...\", \"Timeout\": 30}"
    ```
 
 在代码中使用配置：
@@ -136,7 +136,7 @@ public class MyService
 
 #### 自定义脚本服务
 
-如果需要支持不同的数据库或表结构，可以实现 [IScriptService](file:///C:/Work/gitee/nuget-packages/src/Shared/Azrng.AspNetCore.DbEnvConfig/IScriptService.cs#L3-L23) 接口：
+如果需要支持不同的数据库或表结构，可以实现 [IScriptService](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.AspNetCore.DbEnvConfig/IScriptService.cs) 接口：
 
 ```c#
 public class CustomScriptService : IScriptService
@@ -184,14 +184,17 @@ public class CustomScriptService : IScriptService
 
 1. 确保数据库连接字符串正确配置
 2. 表必须包含配置键和值两个字段
-3. 自动刷新会在后台线程中定期执行查询
+3. 启用自动刷新时，间隔范围为 1 至 4294967294 毫秒。加载期间仍可读取上次完整配置。数据库错误或超时时保留旧配置，单次加载或订阅回调异常不影响下一轮。
 4. 复杂JSON配置会被展开为层次结构
 5. 组件会尝试自动创建表结构，但可能需要数据库用户具有相应权限
 6. 每次 `ConfigurationBuilder.Build()` 都会创建新的 `DbConfigurationProvider`，释放旧的 `IConfigurationRoot` 后可以安全地再次构建
-7. `Dispose()` 会取消后台刷新任务并等待其退出；如果数据库查询长时间阻塞超过内部等待时间，会记录告警并避免释放仍可能被后台任务访问的读写锁
+7. 释放时停止轮询并等待最多 5 秒。已经开始的阻塞查询可能稍后结束，结果将被丢弃。
 8. **SQL 注入安全**：`FilterWhere`、`TableName`、`ConfigKeyField`、`ConfigValueField` 等参数会以原始字符串拼接进 SQL 语句，**不会参数化**。请仅使用编译期静态字面量，切勿来自用户输入、请求参数或其它不可信来源，否则会引入 SQL 注入风险。
 
 ### 版本更新记录
+
+* 2.0.1
+  * 修复刷新失败清空配置、异常后停止轮询、查询阻塞读取和重复规范化丢失 Schema 的问题，增加刷新间隔校验。
 
 * 2.0.0
   * 【破坏性】统一命名：`DBConfigOptions` → `DbConfigOptions`，`ParamVerify()` → `Normalize()`，`DefaultScriptService` → `PostgreSqlScriptService`，相关源文件名同步改为 `Db` 前缀

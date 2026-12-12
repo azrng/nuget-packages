@@ -1,19 +1,19 @@
-﻿using Azrng.Core.Extension.GuardClause;
-using Azrng.Core.Helpers;
+﻿using Azrng.Core.Helpers;
+using Azrng.Core.Extension.GuardClause;
 using Azrng.Core.Model;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Azrng.EFCore.AutoAudit.Config;
 
 /// <summary>
-/// 审计配置选项类，用于保存审计模块的全局配置参数。
+/// 审计配置选项类，用于保存当前服务容器的审计参数。
 /// </summary>
 internal sealed class AuditConfigOptions
 {
     /// <summary>
-    /// 是否启用审计功能（默认为 true）。
+    /// 识别由单例 DbContext 工厂配置的拦截器，以便每次操作创建作用域。
     /// </summary>
-    public bool AuditEnabled { get; set; } = true;
+    internal IServiceProvider RootProvider { get; set; } = null!;
 
     /// <summary>
     /// 当前数据库类型

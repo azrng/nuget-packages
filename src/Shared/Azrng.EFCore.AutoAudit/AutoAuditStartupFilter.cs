@@ -38,9 +38,9 @@ public class AutoAuditStartupFilter : IStartupFilter
         using var scope = _serviceProvider.CreateScope();
         var dbContent = scope.ServiceProvider.GetRequiredService<AuditRecordsDbContext>();
 
-        await using var conn = dbContent.Database.GetDbConnection();
+        if (!dbContent.Database.IsRelational()) return;
 
-        switch (AuditConfig.Options.DatabaseType)
+        switch (scope.ServiceProvider.GetRequiredService<AuditConfigOptions>().DatabaseType)
         {
             case DatabaseType.MySql:
                 await dbContent.Database.ExecuteSqlRawAsync(GetMySqlScript());
@@ -64,8 +64,7 @@ public class AutoAuditStartupFilter : IStartupFilter
                 throw new ArgumentOutOfRangeException();
         }
 
-        // await dbContent.Database.EnsureCreatedAsync();
-        _logger.LogInformation($"生成审计表成功");
+        _logger.LogInformation("生成审计表成功");
     }
 
     private string GetPgSqlScript()
@@ -149,22 +148,26 @@ CREATE TABLE [dbo].[audit_record] (
 
     private string GetOracleScript()
     {
-        return @"BEGIN
-    -- 检查表是否存在
-    IF NOT EXISTS (SELECT 1 FROM user_tables WHERE table_name = 'AUDIT_RECORD') THEN
+        return @"DECLARE
+    table_count NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO table_count FROM user_tables WHERE table_name = 'audit_record';
+    IF table_count = 0 THEN
         -- 创建表
-        EXECUTE IMMEDIATE 'CREATE TABLE AUDIT_RECORD (
-            ID VARCHAR2(50) NOT NULL,
-            TABLE_NAME VARCHAR2(120),
-            OPERATION_TYPE NUMBER(10),
-            OBJECT_ID CLOB,
-            ORIGIN_VALUE CLOB,
-            NEW_VALUE CLOB,
-            EXTRA CLOB,
-            UPDATER CLOB,
-            UPDATE_TIME TIMESTAMP WITH TIME ZONE NOT NULL,
-            IS_SUCCESS NUMBER(1) NOT NULL,
-            CONSTRAINT PK_AUDIT_RECORD PRIMARY KEY (ID)
-        )';";
+        EXECUTE IMMEDIATE 'CREATE TABLE ""audit_record"" (
+            ""id"" VARCHAR2(50) NOT NULL,
+            ""table_name"" VARCHAR2(120),
+            ""operation_type"" NUMBER(10),
+            ""object_id"" CLOB,
+            ""origin_value"" CLOB,
+            ""new_value"" CLOB,
+            ""extra"" CLOB,
+            ""updater"" CLOB,
+            ""update_time"" TIMESTAMP WITH TIME ZONE NOT NULL,
+            ""is_success"" NUMBER(1) NOT NULL,
+            CONSTRAINT PK_AUDIT_RECORD PRIMARY KEY (""id"")
+        )';
+    END IF;
+END;";
     }
 }

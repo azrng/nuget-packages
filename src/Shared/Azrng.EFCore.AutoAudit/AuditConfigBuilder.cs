@@ -91,7 +91,10 @@ internal class AuditConfigBuilder : IAuditConfigBuilder
     /// <returns>当前配置构建器，支持链式调用。</returns>
     public IAuditConfigBuilder WithStore<TStore>() where TStore : class, IAuditStore
     {
-        Services.AddScoped<IAuditStore, TStore>();
+        if (typeof(TStore) == typeof(AuditFileStore))
+            Services.AddSingleton<IAuditStore>(_ => new AuditFileStore());
+        else
+            Services.AddScoped<IAuditStore, TStore>();
         return this;
     }
 

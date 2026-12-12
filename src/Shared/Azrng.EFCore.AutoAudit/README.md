@@ -11,11 +11,19 @@
 - **用户追踪**: 支持自定义用户 ID 提供者
 - **多数据库支持**: 支持 PostgreSQL、MySQL、SQLite 等多种数据库
 
+## 安装
+
+```bash
+dotnet add package Azrng.EFCore.AutoAudit --version 1.0.1-beta1
+```
+
+包支持 .NET 8 和 9。请为业务和审计上下文安装对应 EF Core 版本的数据库驱动。
+
 ## 前置准备
 
 ### 创建审计表
 
-需要手动提前创建审计表，PostgreSQL 示例如下：
+使用 `WithAuditRecordsDbContextStore` 时，ASP.NET Core 宿主启动阶段会尝试建表，需要相应权限。控制台等没有启动过滤器的宿主应自行初始化审计表。以下为 PostgreSQL 的表结构。
 
 ```sql
 CREATE TABLE public.audit_record
@@ -60,7 +68,11 @@ COMMENT ON COLUMN public.audit_record.is_success IS '是否成功';
 ### 基础配置
 
 ```csharp
-// 1. 添加审计数据库上下文
+using Azrng.Core.Model;
+using Azrng.EFCore.AutoAudit;
+using Microsoft.EntityFrameworkCore;
+
+// 1. 在业务上下文挂载审计拦截器
 builder.Services.AddDbContext<OpenDbContext>((provider, options) =>
 {
     options.UseNpgsql(conn);
@@ -74,8 +86,40 @@ builder.Services.AddEFCoreAutoAudit(config =>
     {
         options.UseNpgsql(conn);
     });
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
+
+### 服务端 Blazor 与上下文工厂
+
+在上面的第一步中，使用工厂时改用以下注册。第二步的存储配置保持不变。每次操作独立创建并释放上下文。
+
+```csharp
+builder.Services.AddDbContextFactory<OpenDbContext>((provider, options) =>
+{
+    options.UseNpgsql(conn);
+    options.AddAuditInterceptor(provider);
+});
+```
+
+使用 `Common.EFCore.PostgresSql` 的宿主也可以在上下文工厂的选项回调中挂载拦截器。
+
+```csharp
+using Azrng.EFCore;
+
+builder.Services.AddEntityFrameworkFactory<OpenDbContext>(
+    o => o.ConnectionString = conn,
+    dbContextOptionBuild: (sp, options) => options.AddAuditInterceptor(sp))
+    .AddBlazorUnitOfWork<OpenDbContext>();
+```
+
+普通请求沿用请求作用域。默认的单例上下文工厂会在保存时创建独立的审计作用域。这个作用域与 Blazor 会话作用域不同，用户 ID 提供者需要能够在操作期间获取可信的当前用户。
+
+### 事务与写入时机
+
+- 拦截器只处理经过 EF Core `SaveChanges` 和 `SaveChangesAsync` 的变更。直接 SQL、`ExecuteUpdate` 和 `ExecuteDelete` 不经过该拦截器。
+- 需要原子提交时，在业务上下文上显式开启并通过 EF Core 提交事务。业务库和审计库使用相同提供程序并复用同一连接，或使用完全相同的连接字符串（SQLite 内存库除外）时，数据库审计加入业务事务。审计写入失败时，调用方应回滚事务。
+- 文件、自定义存储和其他数据库在收到 EF Core 提交事件后写入。显式回滚会放弃待写记录。不要在 EF Core 外部直接提交底层事务。该机制不提供跨库原子性或崩溃恢复。
+- 没有显式事务时，在业务保存成功后写入审计。如果后续写入失败，业务可能已经提交，请先确认业务结果再重试。
 
 ### 使用不同的数据库
 
@@ -108,22 +152,23 @@ builder.Services.AddEFCoreAutoAudit(config =>
 ### 自定义用户 ID 提供者
 
 ```csharp
-// 实现 IUserIdProvider 接口
-public class CustomUserIdProvider : IUserIdProvider
+// 在普通 HTTP 请求中读取用户信息
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IUserIdProvider, CustomUserIdProvider>();
+builder.Services.AddEFCoreAutoAudit(config =>
+{
+    config.WithUserIdProvider(sp => sp.GetRequiredService<IUserIdProvider>())
+          .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
+}, DatabaseType.PostgresSql);
+
+public class CustomUserIdProvider(IHttpContextAccessor accessor) : IUserIdProvider
 {
     public string? GetUserId()
     {
         // 从当前上下文获取用户 ID
-        return _httpContextAccessor.HttpContext?.User?.FindFirst("sub")?.Value;
+        return accessor.HttpContext?.User?.FindFirst("sub")?.Value;
     }
 }
-
-// 注册提供者
-builder.Services.AddEFCoreAutoAudit(config =>
-{
-    config.WithUserIdProvider(new CustomUserIdProvider())
-          .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
-}, DatabaseType.PostgreSql);
 ```
 
 ### 忽略指定实体或表
@@ -132,13 +177,12 @@ builder.Services.AddEFCoreAutoAudit(config =>
 builder.Services.AddEFCoreAutoAudit(config =>
 {
     // 方式一：通过实体类型过滤
-    config.IgnoreEntity<Test2Entity>()
-          .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
+    config.IgnoreEntity<Test2Entity>();
 
     // 方式二：通过表名过滤
     config.IgnoreTable("test2")
           .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
 
 ### 使用属性过滤器
@@ -151,7 +195,7 @@ builder.Services.AddEFCoreAutoAudit(config =>
             property.Metadata.Name == "Name" ||
             property.Metadata.Name == "Email")
           .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
 
 ### 使用自定义存储
@@ -171,16 +215,18 @@ public class CustomAuditStore : IAuditStore
 builder.Services.AddEFCoreAutoAudit(config =>
 {
     config.WithStore(new CustomAuditStore());
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
 
 ### 使用文件存储
+
+文件存储向当前工作目录的 `audits.log` 追加记录，每个批次为一行 JSON 数组。宿主需要写入权限。仅注册文件或自定义存储时无需审计数据库。
 
 ```csharp
 builder.Services.AddEFCoreAutoAudit(config =>
 {
     config.WithStore<AuditFileStore>();
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
 
 ### 保存未修改的属性
@@ -191,12 +237,14 @@ builder.Services.AddEFCoreAutoAudit(config =>
     // 默认只记录修改的属性，开启后记录所有属性
     config.WithUnmodifiedProperty(true)
           .WithAuditRecordsDbContextStore(options => options.UseNpgsql(conn));
-}, DatabaseType.PostgreSql);
+}, DatabaseType.PostgresSql);
 ```
 
 ## 敏感属性过滤
 
-以下属性名称会被自动识别为敏感属性，不会记录其值：
+内置过滤同时检查实体属性名和列名，忽略大小写与下划线。以下名称匹配后不会写入原值、新值或主键。对于业务特有字段，请额外设置 `IgnoreProperty<TEntity>`、`IgnoreColumn` 或白名单过滤器。升级不会清理旧记录。
+
+各服务容器的过滤器和用户解析器相互独立。兼容接口 `AuditConfig.DisableAudit()` 和 `EnableAudit()` 仍是进程级开关。
 
 - `Password`、`Token`、`Secret`
 - `Key`、`ApiKey`、`AccessToken`
@@ -230,7 +278,16 @@ public enum DataOperationType
 | `WithEntityFilter(Func<EntityEntry, bool>)` | 添加实体过滤器 |
 | `WithPropertyFilter(Func<EntityEntry, PropertyEntry, bool>)` | 添加属性过滤器 |
 
+## 实库测试
+
+将测试进程的 `AZRNG_AUTOAUDIT_PG_CONNECTION` 指向可建表的独立 PostgreSQL 测试库。测试会创建并写入 `public.audit_record`，未配置连接串时仅跳过实库用例。
+
 ## 版本历史
+
+### 1.0.1-beta1
+
+- 修复敏感字段过滤、临时主键回填、作用域与多上下文隔离、事务回滚和存储启动问题。支持在默认上下文工厂中挂载审计拦截器。
+
 
 ### 1.0.0
 - EFCore 自动审计包初始版本

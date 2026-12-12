@@ -75,9 +75,9 @@ internal sealed class InternalAuditEntryDto : AuditEntryDto
     /// <summary>
     /// 临时属性
     /// </summary>
-    public List<PropertyEntry>? TemporaryProperties { get; set; }
+    private List<PropertyEntry>? TemporaryProperties { get; set; }
 
-    public InternalAuditEntryDto(EntityEntry entityEntry)
+    internal InternalAuditEntryDto(EntityEntry entityEntry, AuditConfigOptions options)
     {
         TableName = entityEntry.Metadata.GetTableName() ?? entityEntry.Metadata.Name;
         OperationType = entityEntry.State switch
@@ -88,55 +88,50 @@ internal sealed class InternalAuditEntryDto : AuditEntryDto
             _ => OperationType
         };
 
-        // 预检查是否有临时属性
-        var hasTemporaryProperties = false;
-        foreach (var propertyEntry in entityEntry.Properties)
+        foreach (var property in entityEntry.Properties)
         {
-            // 应用属性过滤器
-            if (AuditConfig.Options.PropertyFilters.Any(f => f.Invoke(entityEntry, propertyEntry) == false))
+            var column = property.GetColumnName();
+            // CLR 属性和实际列名可能不同。所有写入路径都先执行同一过滤规则。
+            if (AuditInterceptor.IsSensitiveProperty(property.Metadata.Name) ||
+                AuditInterceptor.IsSensitiveProperty(column) ||
+                options.PropertyFilters.Any(filter => !filter(entityEntry, property)))
+                continue;
+
+            if (property.IsTemporary)
             {
+                (TemporaryProperties ??= new()).Add(property);
                 continue;
             }
 
-            if (propertyEntry.IsTemporary)
-            {
-                hasTemporaryProperties = true;
-                TemporaryProperties ??= new List<PropertyEntry>(4);
-                TemporaryProperties.Add(propertyEntry);
-                continue;
-            }
-
-            var columnName = propertyEntry.GetColumnName();
-
-            // 处理主键
-            if (propertyEntry.Metadata.IsPrimaryKey())
-            {
-                KeyValues[columnName] = propertyEntry.CurrentValue;
-            }
-
-            // 根据操作类型处理属性值
-            switch (entityEntry.State)
-            {
-                case EntityState.Added:
-                    NewValues ??= new Dictionary<string, object?>();
-                    NewValues[columnName] = propertyEntry.CurrentValue;
-                    break;
-
-                case EntityState.Deleted:
-                    OriginalValues ??= new Dictionary<string, object?>();
-                    OriginalValues[columnName] = propertyEntry.OriginalValue;
-                    break;
-
-                case EntityState.Modified:
-                    if (propertyEntry.IsModified || AuditConfig.Options.SaveUnModifiedProperties)
-                    {
-                        OriginalValues ??= new Dictionary<string, object?>();
-                        NewValues ??= new Dictionary<string, object?>();
-                        OriginalValues[columnName] = propertyEntry.OriginalValue;
-                        NewValues[columnName] = propertyEntry.CurrentValue;
-                    }
-                    break;
-            }
+            Record(property, column, options.SaveUnModifiedProperties);
         }
+    }
+
+    internal void Complete(string? user, DateTimeOffset timestamp)
+    {
+        if (TemporaryProperties != null)
+        {
+            foreach (var property in TemporaryProperties)
+                Record(property, property.GetColumnName(), true);
+            TemporaryProperties = null;
+        }
+
+        UpdatedBy = user;
+        UpdatedAt = timestamp;
+        Succeeded = true;
+    }
+
+    private void Record(PropertyEntry property, string column, bool includeUnchanged)
+    {
+        if (property.Metadata.IsPrimaryKey())
+            KeyValues[column] = property.CurrentValue;
+
+        if (OperationType == DataOperationType.Update && !includeUnchanged && !property.IsModified)
+            return;
+
+        if (OperationType is DataOperationType.Delete or DataOperationType.Update)
+            (OriginalValues ??= new())[column] = property.OriginalValue;
+        if (OperationType is DataOperationType.Add or DataOperationType.Update)
+            (NewValues ??= new())[column] = property.CurrentValue;
     }
 }

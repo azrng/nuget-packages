@@ -1,27 +1,31 @@
-﻿using Azrng.Core.Extension;
-using Azrng.EFCore.AutoAudit.Helper;
+﻿using Azrng.EFCore.AutoAudit.Helper;
 
 namespace Azrng.EFCore.AutoAudit.Service;
 
 /// <summary>
-/// 审计文件存储
+/// 每次保存追加一行 JSON 数组，避免多个请求同时写入同一文件。
 /// </summary>
 public class AuditFileStore : IAuditStore
 {
-    private readonly string _fileName;
+    private static readonly SemaphoreSlim FileLock = new(1, 1);
+    private readonly string _path;
 
-    private AuditFileStore(string? fileName)
+    internal AuditFileStore(string? fileName = null)
     {
-        _fileName = fileName.GetOrDefault("audits.log");
+        _path = Path.GetFullPath(fileName ?? "audits.log");
     }
 
     public async Task SaveAsync(ICollection<AuditEntryDto> auditEntries)
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), _fileName);
-
-        await using var fileStream = File.Exists(path)
-            ? new FileStream(path, FileMode.Append)
-            : File.Create(path);
-        await fileStream.WriteAsync(auditEntries.ToJson().ToBytes());
+        var line = auditEntries.ToJson() + Environment.NewLine;
+        await FileLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await File.AppendAllTextAsync(_path, line).ConfigureAwait(false);
+        }
+        finally
+        {
+            FileLock.Release();
+        }
     }
 }

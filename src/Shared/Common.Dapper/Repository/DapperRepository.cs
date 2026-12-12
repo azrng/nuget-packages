@@ -265,6 +265,7 @@ namespace Azrng.Dapper.Repository
                                          IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
         {
             ArgumentNullException.ThrowIfNull(action);
+            RejectAsyncCallback(action, typeof(void));
             ExecuteInTransaction(transaction =>
             {
                 action(transaction);
@@ -276,6 +277,7 @@ namespace Azrng.Dapper.Repository
                                                      IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
         {
             ArgumentNullException.ThrowIfNull(action);
+            RejectAsyncCallback(action, typeof(TResult));
             return ExecuteWithLogging(() =>
             {
                 var openedHere = _dbConnection.State != ConnectionState.Open;
@@ -284,26 +286,41 @@ namespace Azrng.Dapper.Repository
                     _dbConnection.Open();
                 }
 
+                IDbTransaction? transaction = null;
+                var committed = false;
                 try
                 {
-                    using var transaction = _dbConnection.BeginTransaction(isolationLevel);
-                    try
-                    {
-                        var result = action(transaction);
-                        transaction.Commit();
-                        return result;
-                    }
-                    catch
-                    {
-                        TryRollback(transaction);
-                        throw;
-                    }
+                    transaction = _dbConnection.BeginTransaction(isolationLevel);
+                    var result = action(transaction);
+                    if (result is Task || result != null && IsValueTask(result.GetType()))
+                        throw new ArgumentException("异步回调请使用 ExecuteInTransactionAsync", nameof(action));
+
+                    transaction.Commit();
+                    committed = true;
+                    return result;
+                }
+                catch
+                {
+                    if (transaction != null) TryRollback(transaction);
+                    throw;
                 }
                 finally
                 {
-                    if (openedHere)
+                    try
                     {
-                        _dbConnection.Close();
+                        transaction?.Dispose();
+                    }
+                    catch (Exception ex) when (!committed)
+                    {
+                        LogCleanupFailure(ex);
+                    }
+                    finally
+                    {
+                        if (openedHere)
+                        {
+                            try { _dbConnection.Close(); }
+                            catch (Exception ex) when (!committed) { LogCleanupFailure(ex); }
+                        }
                     }
                 }
             }, result => result != null ? 1 : 0);
@@ -328,35 +345,69 @@ namespace Azrng.Dapper.Repository
             ArgumentNullException.ThrowIfNull(action);
             return await ExecuteWithLoggingAsync(async () =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var openedHere = _dbConnection.State != ConnectionState.Open;
                 if (openedHere)
-                {
-                    await OpenConnectionAsync(cancellationToken);
-                }
+                    await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
+                IDbTransaction? transaction = null;
+                var committed = false;
                 try
                 {
-                    using var transaction = await BeginTransactionAsync(isolationLevel, cancellationToken);
-                    try
-                    {
-                        var result = await action(transaction);
-                        await CommitTransactionAsync(transaction, cancellationToken);
-                        return result;
-                    }
-                    catch
-                    {
-                        await TryRollbackAsync(transaction);
-                        throw;
-                    }
+                    // 仅实现 IDbConnection 的驱动没有可接受取消令牌的异步接口。
+                    cancellationToken.ThrowIfCancellationRequested();
+                    transaction = await BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = await action(transaction).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await CommitTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);
+                    committed = true;
+                    return result;
+                }
+                catch
+                {
+                    if (transaction != null) await TryRollbackAsync(transaction).ConfigureAwait(false);
+                    throw;
                 }
                 finally
                 {
-                    if (openedHere)
+                    try
                     {
-                        await CloseConnectionAsync();
+                        if (transaction is IAsyncDisposable disposable)
+                            await disposable.DisposeAsync().ConfigureAwait(false);
+                        else
+                            transaction?.Dispose();
+                    }
+                    catch (Exception ex) when (!committed)
+                    {
+                        LogCleanupFailure(ex);
+                    }
+                    finally
+                    {
+                        if (openedHere)
+                        {
+                            try { await CloseConnectionAsync().ConfigureAwait(false); }
+                            catch (Exception ex) when (!committed) { LogCleanupFailure(ex); }
+                        }
                     }
                 }
             }, result => result != null ? 1 : 0);
+        }
+
+        private static bool IsValueTask(Type type) =>
+            type == typeof(ValueTask) || type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ValueTask<>);
+
+        private static void RejectAsyncCallback(Delegate action, Type resultType)
+        {
+            // 同步泛型重载可以推断出 TResult = Task，也可能收到 async void 委托。
+            if (typeof(Task).IsAssignableFrom(resultType) || IsValueTask(resultType) ||
+                action.Method.IsDefined(typeof(AsyncStateMachineAttribute), false))
+                throw new ArgumentException("异步回调请使用 ExecuteInTransactionAsync", nameof(action));
+        }
+
+        private void LogCleanupFailure(Exception error)
+        {
+            _logger?.LogError("事务清理失败，保留原异常，清理异常类型：{ErrorType}", error.GetType().Name);
         }
 
         private void LogRollbackFailure(Exception error)

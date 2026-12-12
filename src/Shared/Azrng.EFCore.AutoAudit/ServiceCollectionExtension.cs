@@ -1,6 +1,5 @@
 ﻿using Azrng.Core.Model;
 using Azrng.EFCore.AutoAudit.Config;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -20,10 +19,8 @@ public static class ServiceCollectionExtension
     {
         ArgumentNullException.ThrowIfNull(configAction);
 
-        services.TryAddScoped<AuditInterceptor>();
+        services.TryAddTransient<AuditInterceptor>();
         AuditConfig.Configure(services, configAction, databaseType);
-
-        services.AddTransient<IStartupFilter, AutoAuditStartupFilter>();
 
         return services;
     }
