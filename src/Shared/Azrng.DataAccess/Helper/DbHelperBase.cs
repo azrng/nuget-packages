@@ -2,7 +2,6 @@ using Azrng.DataAccess.Validation;
 using Dapper;
 using System;
 using System.Data.Common;
-using System.Linq;
 
 namespace Azrng.DataAccess.Helper
 {
@@ -82,7 +81,7 @@ namespace Azrng.DataAccess.Helper
         public async Task<List<T>> QueryAsync<T>(string sql, object? parameter = null, int? commandTimeout = null)
         {
             await using var conn = GetConnection();
-            return (await conn.QueryAsync<T>(sql, parameter, commandTimeout: commandTimeout)).ToList();
+            return (await conn.QueryAsync<T>(sql, parameter, commandTimeout: commandTimeout)).AsList();
         }
 
         public virtual async Task<int> GetDataCountAsync(string sourceSql, object? param = null)
@@ -115,7 +114,7 @@ namespace Azrng.DataAccess.Helper
             string? orderColumn = null,
             string? orderDirection = null)
         {
-            SqlPaginationValidator.ValidatePageArguments(pageIndex, pageSize);
+            var offset = SqlPaginationValidator.GetOffset(pageIndex, pageSize);
 
             var normalizedOrderColumn = SqlPaginationValidator.NormalizeOrderColumn(orderColumn);
             var normalizedOrderDirection = SqlPaginationValidator.NormalizeOrderDirection(orderDirection);
@@ -124,7 +123,7 @@ namespace Azrng.DataAccess.Helper
                 sourceSql += $" order by {normalizedOrderColumn} {normalizedOrderDirection}";
             }
 
-            sourceSql += $" limit {pageSize} offset {(pageIndex - 1) * pageSize}";
+            sourceSql += $" limit {pageSize} offset {offset}";
             return sourceSql;
         }
 

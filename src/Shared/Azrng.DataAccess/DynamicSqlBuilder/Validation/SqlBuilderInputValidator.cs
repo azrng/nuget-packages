@@ -37,11 +37,12 @@ internal static class SqlBuilderInputValidator
     {
         if (string.IsNullOrWhiteSpace(necessaryCondition))
         {
-            return " where 1=1 ";
+            return string.Empty;
         }
 
         var normalized = necessaryCondition.Trim();
-        if (!NecessaryConditionPrefixPattern.IsMatch(normalized))
+        var prefix = NecessaryConditionPrefixPattern.Match(normalized);
+        if (!prefix.Success)
         {
             throw new ArgumentException(
                 "necessaryCondition must start with WHERE, AND, or OR.",
@@ -62,7 +63,13 @@ internal static class SqlBuilderInputValidator
                 nameof(necessaryCondition));
         }
 
-        return $" {normalized} ";
+        var condition = normalized[prefix.Length..].TrimStart();
+        if (condition.Length == 0)
+        {
+            throw new ArgumentException("必要条件缺少表达式。", nameof(necessaryCondition));
+        }
+
+        return condition;
     }
 
     private static bool ContainsSuspiciousSqlPattern(string input)

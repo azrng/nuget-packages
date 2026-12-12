@@ -8,7 +8,7 @@ public enum MatchOperator
     Equal,
 
     /// <summary>
-    /// 不等于操作符 <>
+    /// 不等于操作符 &lt;&gt;
     /// </summary>
     NotEqual,
 
@@ -18,7 +18,7 @@ public enum MatchOperator
     GreaterThan,
 
     /// <summary>
-    /// 小于操作符 <
+    /// 小于操作符 &lt;
     /// </summary>
     LessThan,
 
@@ -28,7 +28,7 @@ public enum MatchOperator
     GreaterThanEqual,
 
     /// <summary>
-    /// 小于等于操作符 <=
+    /// 小于等于操作符 &lt;=
     /// </summary>
     LessThanEqual,
 

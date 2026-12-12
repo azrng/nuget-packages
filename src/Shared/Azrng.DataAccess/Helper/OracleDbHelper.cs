@@ -64,7 +64,7 @@ namespace Azrng.DataAccess.Helper
             string? orderColumn = null,
             string? orderDirection = null)
         {
-            SqlPaginationValidator.ValidatePageArguments(pageIndex, pageSize);
+            var offset = SqlPaginationValidator.GetOffset(pageIndex, pageSize);
 
             var orderSql = " ORDER BY 1 ";
             var normalizedOrderColumn = SqlPaginationValidator.NormalizeOrderColumn(orderColumn);
@@ -75,7 +75,7 @@ namespace Azrng.DataAccess.Helper
             }
 
             return
-                $"SELECT * FROM (SELECT A.*, ROW_NUMBER() OVER ({orderSql}) Reserved_Field_RowNumber FROM ({sourceSql}) A) WHERE Reserved_Field_RowNumber > {(pageIndex - 1) * pageSize} AND Reserved_Field_RowNumber <= {pageIndex * pageSize}";
+                $"SELECT * FROM (SELECT A.*, ROW_NUMBER() OVER ({orderSql}) Reserved_Field_RowNumber FROM ({sourceSql}) A) WHERE Reserved_Field_RowNumber > {offset} AND Reserved_Field_RowNumber <= {offset + pageSize}";
         }
     }
 }

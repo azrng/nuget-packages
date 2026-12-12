@@ -1,17 +1,6 @@
 # Azrng.DataAccess
 
-一个功能完整、设计优秀的数据访问层框架，支持多种主流数据库（MySQL、SQL Server、PostgreSQL、SQLite、ClickHouse、Oracle）。
-
-## 特性
-
-- ✅ **多数据库支持** - 一套 API 支持 6 种主流数据库
-- ✅ **异步操作** - 所有方法都是异步的，性能优异
-- ✅ **参数化查询** - 内置 SQL 注入防护
-- ✅ **分页支持** - 开箱即用的分页查询
-- ✅ **Dapper ORM** - 轻量级、高性能
-- ✅ **连接池** - 支持 MySQL/PostgreSQL 连接池管理
-- ✅ **连接字符串安全** - 统一构建连接字符串，内置敏感信息脱敏
-- ✅ **.NET 8.0/9.0/10.0** - 支持最新的 .NET 版本
+基于 Dapper 的数据访问库，提供异步查询、分页和数据库元数据读取，支持 .NET 8、9、10。内置的动态 SQL 构建模块目前只支持 PostgreSQL。
 
 ## 安装
 
@@ -25,70 +14,33 @@ dotnet add package Azrng.DataAccess --version 1.0.0-beta5
 
 ## 快速开始
 
-### 方式一：依赖注入（推荐）
-
-适用于 ASP.NET Core 或使用依赖注入的项目。
+### 通过工厂创建
 
 ```csharp
-// 1. 在 Startup.cs 或 Program.cs 中配置
-services.ConfigureDataSource<DataSourceConfig>(options =>
-{
-    options.DatabaseType = DatabaseType.MySql;
-    options.Host = "localhost";
-    options.Port = 3306;
-    options.DbName = "mydb";
-    options.User = "root";
-    options.Password = "password";
-});
+using Azrng.Core.Model;
+using Azrng.DataAccess;
 
-// 2. 注入并使用
-public class UserService
-{
-    private readonly IDbHelper _dbHelper;
-
-    public UserService(IDbHelper dbHelper)
-    {
-        _dbHelper = dbHelper;
-    }
-
-    public async Task<User?> GetUserAsync(int userId)
-    {
-        var sql = "SELECT * FROM Users WHERE UserId = @UserId";
-        return await _dbHelper.QueryFirstOrDefaultAsync<User>(sql, new { UserId = userId });
-    }
-}
-```
-
-### 方式二：直接实例化
-
-适用于控制台应用、WinForms/WPF 或不使用依赖注入的项目。
-
-```csharp
-// 1. 使用连接字符串直接创建
-var connectionString = "Server=localhost;Database=mydb;User Id=root;Password=password;";
+// connectionString 由宿主从配置中读取。
 var bridge = DbBridgeFactory.CreateDbBridge(DatabaseType.MySql, connectionString);
-var dbHelper = bridge.DbHelper;
-
-// 2. 使用配置对象创建（推荐，支持更多配置）
-var config = new DataSourceConfig
-{
-    Type = DatabaseType.MySql,
-    Host = "localhost",
-    Port = 3306,
-    DbName = "mydb",
-    User = "root",
-    Password = "password",
-    Pooling = true,
-    MaxPoolSize = 100
-};
-
-var bridge = DbBridgeFactory.CreateDbBridge(config);
-var dbHelper = bridge.DbHelper;
-
-// 3. 直接使用
+IDbHelper dbHelper = bridge.DbHelper;
 var user = await dbHelper.QueryFirstOrDefaultAsync<User>(
     "SELECT * FROM Users WHERE UserId = @UserId",
     new { UserId = 1 });
+```
+
+### 在宿主中注册依赖注入
+
+使用 Microsoft.Extensions.DependencyInjection 的宿主可以自行注册 `IDbHelper`。下面的示例使用 ASP.NET Core 的 `builder`。
+
+```csharp
+using Azrng.Core.Model;
+using Azrng.DataAccess;
+
+var connectionString = builder.Configuration.GetConnectionString("Main")
+    ?? throw new InvalidOperationException("请配置 ConnectionStrings:Main");
+
+builder.Services.AddScoped<IDbHelper>(_ =>
+    DbBridgeFactory.CreateDbBridge(DatabaseType.MySql, connectionString).DbHelper);
 ```
 
 ## 支持的数据库
@@ -105,21 +57,16 @@ var user = await dbHelper.QueryFirstOrDefaultAsync<User>(
 ## 常用 API
 
 ```csharp
-// 查询
-Task<T?> QueryFirstOrDefaultAsync<T>(string sql, object? parameter = null);
-Task<List<T>> QueryAsync<T>(string sql, object? parameter = null);
-
-// 执行
-Task<int> ExecuteAsync(string sql, object? parameter = null);
-
-// 分页
-Task<IEnumerable<T>> GetSplitPageDataAsync<T>(string sql, int pageIndex, int pageSize,
-    string orderColumn, string orderDirection = "DESC");
-Task<int> GetDataCountAsync(string sourceSql);
-
-// 事务
-Task<IDbTransaction> BeginTransactionAsync();
+var rows = await dbHelper.QueryAsync<User>("SELECT * FROM Users");
+var total = await dbHelper.GetDataCountAsync("SELECT * FROM Users");
+var page = await dbHelper.GetSplitPageDataAsync<User>(
+    "SELECT * FROM Users", pageIndex: 1, pageSize: 20,
+    orderColumn: "UserId", orderDirection: "DESC");
 ```
+
+分页从第 1 页开始，页码和每页条数都必须为正数。需要稳定的分页结果时，请同时指定排序列和方向，并确保排序键唯一。
+
+每次调用 `IDbHelper` 的查询或执行方法都会单独获取连接。需要跨语句事务时，请由调用方管理同一条数据库连接和事务。
 
 ## 高级用法
 
@@ -132,9 +79,12 @@ Task<IDbTransaction> BeginTransactionAsync();
 > 方言支持：当前仅 PostgreSQL 方言经过支持与验证。`SqlBuilderOptions.Dialect` 和 `SqlDialectService` 已作为后续扩展点保留，但 MySQL、SQL Server、SQLite、ClickHouse、Oracle 等方言暂未承诺可用。
 
 ```csharp
+using Azrng.Core.Model;
+using Azrng.DataAccess;
 using Azrng.Database.DynamicSqlBuilder;
 using Azrng.Database.DynamicSqlBuilder.Model;
 
+var postgres = DbBridgeFactory.CreateDbBridge(DatabaseType.PostgresSql, postgresConnectionString).DbHelper;
 var whereClauses = new List<SqlWhereClauseInfoDto>
 {
     new("status", new List<FieldValueInfoDto> { new(1) }, MatchOperator.Equal, valueType: typeof(int)),
@@ -155,7 +105,7 @@ var (sql, parameters) = DynamicSqlBuilderHelper.BuilderSqlQueryStatementGeneric(
     pageSize: 20,
     sortFields: sortFields);
 
-var rows = await dbHelper.QueryAsync<InventoryDetail>(sql, parameters);
+var rows = await postgres.QueryAsync<InventoryDetail>(sql, parameters);
 ```
 
 当前 PostgreSQL 方言行为：
@@ -163,7 +113,9 @@ var rows = await dbHelper.QueryAsync<InventoryDetail>(sql, parameters);
 - `IN` 使用 `field = ANY(@parameter)`。
 - `NOT IN` 使用 `field != ALL(@parameter)`。
 - 分页使用 `LIMIT ... OFFSET ...`。
-- 参数值全部通过 `DynamicParameters` 传递，字段名、表名、排序字段默认启用格式校验。
+- 标量比较只接受一个有效值，多值匹配请使用 `In` 或 `NotIn`。嵌套条件按括号分组，逻辑运算符只连接有效条件。
+- 字段值通过 `DynamicParameters` 传递，表名、字段名和排序字段默认启用格式校验。`necessaryCondition` 是宿主提供的 SQL 片段，只传入可信的固定条件，用户输入应通过 `sqlWhereClauses` 绑定。
+- 测试工程从环境变量 `AZRNG_DATAACCESS_PG_CONN` 读取 PostgreSQL 测试库连接串，只读查询系统目录验证分组、分页和计数。未设置时跳过该集成测试。
 
 后续扩展其他数据库方言时，应在 `SqlDialectService` 中补齐并验证以下差异：
 
@@ -175,35 +127,20 @@ var rows = await dbHelper.QueryAsync<InventoryDetail>(sql, parameters);
 ### 连接池配置（MySQL/PostgreSQL）
 
 ```csharp
-services.ConfigureDataSource<DataSourceConfig>(options =>
+var config = new DataSourceConfig
 {
-    options.Host = "localhost";
-    options.Port = 3306;
-    options.DbName = "mydb";
-    options.User = "root";
-    options.Password = "password";
+    Type = DatabaseType.MySql,
+    Host = "localhost",
+    Port = 3306,
+    DbName = "mydb",
+    User = userName,
+    Password = password,
+    Pooling = true,
+    MinPoolSize = 5,
+    MaxPoolSize = 100
+};
 
-    // 连接池配置
-    options.Pooling = true;
-    options.MinPoolSize = 5;
-    options.MaxPoolSize = 100;
-});
-```
-
-### 事务支持
-
-```csharp
-using var transaction = await _dbHelper.BeginTransactionAsync();
-try
-{
-    await _dbHelper.ExecuteAsync("INSERT INTO Users ...", user1);
-    await _dbHelper.ExecuteAsync("UPDATE Users SET ...", user2);
-    await transaction.CommitAsync();
-}
-catch
-{
-    await transaction.RollbackAsync();
-}
+var dbHelper = DbBridgeFactory.CreateDbBridge(config).DbHelper;
 ```
 
 ### 连接字符串安全
@@ -222,10 +159,13 @@ var masked = DataSourceConnectionStringBuilder.MaskConnectionString(connectionSt
 var maskedFromHelper = dbHelper.GetMaskedConnectionString();
 
 // DbHelperBase 派生类也暴露了 MaskedConnectionString 属性
-var maskedProperty = dbHelper.MaskedConnectionString;
+if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
+{
+    var maskedProperty = helper.MaskedConnectionString;
+}
 ```
 
-**支持脱敏的字段**：`Password`、`Pwd`、`User Id`、`UserID`、`Username`、`User`、`UID`。
+**支持脱敏的字段**：`Password`、`Pwd`、`User Id`、`UserID`、`Username`、`User`、`UID`。解析失败且带引号的凭据边界不明确时，整个结果返回 `***`。
 
 > 注意：直接传入明文连接字符串的构造方式（`new MySqlDbHelper(connectionString)`）仍然保留用于兼容，但运行时会持有完整连接字符串。推荐使用 `DataSourceConfig` 构造方式。
 

@@ -194,6 +194,13 @@ namespace Azrng.DataAccess
                 var key = segments[i][..separatorIndex].Trim();
                 if (SensitiveKeys.Contains(key))
                 {
+                    // 引号内可能包含分号，解析失败时无法可靠判断凭据的结束位置。
+                    var value = segments[i].AsSpan(separatorIndex + 1).TrimStart();
+                    if (!value.IsEmpty && value[0] is '"' or '\'')
+                    {
+                        return MaskedValue;
+                    }
+
                     segments[i] = $"{segments[i][..(separatorIndex + 1)]}{MaskedValue}";
                 }
             }

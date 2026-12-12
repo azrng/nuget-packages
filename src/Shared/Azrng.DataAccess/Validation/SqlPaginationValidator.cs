@@ -8,7 +8,7 @@ internal static class SqlPaginationValidator
     private static readonly Regex IdentifierPattern =
         new(@"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$", RegexOptions.Compiled);
 
-    internal static void ValidatePageArguments(int pageIndex, int pageSize)
+    internal static long GetOffset(int pageIndex, int pageSize)
     {
         if (pageIndex <= 0)
         {
@@ -19,6 +19,8 @@ internal static class SqlPaginationValidator
         {
             throw new ArgumentOutOfRangeException(nameof(pageSize), "pageSize must be greater than 0.");
         }
+
+        return (long)(pageIndex - 1) * pageSize;
     }
 
     internal static string? NormalizeOrderColumn(string? orderColumn)

@@ -1,4 +1,5 @@
 using Azrng.Core.Model;
+using Azrng.DataAccess.Validation;
 
 namespace Azrng.Database.DynamicSqlBuilder.Services;
 
@@ -25,9 +26,13 @@ public static class SqlDialectService
         };
     }
 
+    /// <summary>
+    /// 为查询添加排序和分页，页码从 1 开始，每页条数必须为正数。
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">页码或每页条数小于 1。</exception>
     public static string GetPagingSql(string sql, int pageIndex, int pageSize, string orderBy, DatabaseType dialect)
     {
-        var offset = (pageIndex - 1) * pageSize;
+        var offset = SqlPaginationValidator.GetOffset(pageIndex, pageSize);
         var hasOrderBy = !string.IsNullOrWhiteSpace(orderBy);
         var orderByClause = hasOrderBy ? $" ORDER BY {orderBy}" : string.Empty;
 

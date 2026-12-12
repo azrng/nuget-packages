@@ -19,128 +19,103 @@ public class SqlWhereClauseHelper
     public static string SplicingWhereConditionSql(SqlWhereClauseInfoDto sqlWhereClause, DynamicParameters parameters)
     {
         var logicalOperator = SqlBuilderInputValidator.NormalizeLogicalOperator(sqlWhereClause.LogicalOperator);
-        var hasNestedChildren = sqlWhereClause.NestedChildrens?.Any() == true;
+        var predicate = BuildPredicate(sqlWhereClause, parameters, validateFields: false);
+        return predicate.Length == 0 ? string.Empty : $" {logicalOperator} {predicate} ";
+    }
 
-        if (!hasNestedChildren)
+    internal static string BuildConditions(
+        IEnumerable<SqlWhereClauseInfoDto> clauses,
+        DynamicParameters parameters,
+        bool validateFields,
+        string initialCondition = "")
+    {
+        var sql = new StringBuilder(initialCondition);
+        foreach (var clause in clauses)
         {
-            switch (sqlWhereClause.MatchOperator)
+            var logicalOperator = SqlBuilderInputValidator.NormalizeLogicalOperator(clause.LogicalOperator);
+            var predicate = BuildPredicate(clause, parameters, validateFields);
+            if (predicate.Length == 0)
             {
-                case MatchOperator.Equal:
-                case MatchOperator.In:
-                case MatchOperator.Between:
-                case MatchOperator.GreaterThanEqual:
-                case MatchOperator.LessThanEqual:
-                case MatchOperator.Like:
-                case MatchOperator.NotLike:
-                case MatchOperator.NotIn:
-                case MatchOperator.GreaterThan:
-                case MatchOperator.LessThan:
-                case MatchOperator.NotEqual:
-                    return GetSpecificConditionSqlWithSwitchOperator(sqlWhereClause, parameters, logicalOperator);
+                continue;
+            }
 
-                case MatchOperator.And:
-                    return $" {logicalOperator} {sqlWhereClause.FieldName} ";
+            // 逻辑符只连接两个有效条件，组首和空条件之后的首项没有左操作数。
+            if (sql.Length > 0)
+            {
+                sql.Append(' ').Append(logicalOperator).Append(' ');
+            }
 
-                default:
-                    throw new LogicBusinessException($"不支持的操作符{sqlWhereClause.MatchOperator}");
+            sql.Append(predicate);
+        }
+
+        return sql.ToString();
+    }
+
+    private static string BuildPredicate(SqlWhereClauseInfoDto clause, DynamicParameters parameters, bool validateFields)
+    {
+        if (clause.NestedChildrens != null)
+        {
+            var children = clause.NestedChildrens as ICollection<SqlWhereClauseInfoDto> ?? clause.NestedChildrens.ToList();
+            if (children.Count > 0 || string.IsNullOrWhiteSpace(clause.FieldName))
+            {
+                var group = BuildConditions(children, parameters, validateFields);
+                return group.Length == 0 ? string.Empty : $"({group})";
             }
         }
 
-        var sqlBuilder = new StringBuilder();
-        foreach (var sqlWhereClauseInfo in sqlWhereClause.NestedChildrens!)
+        if (validateFields)
         {
-            sqlBuilder.Append(SplicingWhereConditionSql(sqlWhereClauseInfo, parameters));
+            FieldNameValidator.ValidateFieldName(clause.FieldName, nameof(clause.FieldName));
         }
 
-        return $" {logicalOperator} ( {sqlBuilder} ) ";
-    }
-
-    /// <summary>
-    /// 根据不同的操作符,得到具体匹配符条件sql
-    /// </summary>
-    private static string GetSpecificConditionSqlWithSwitchOperator(
-        SqlWhereClauseInfoDto sqlWhereClause,
-        DynamicParameters parameters,
-        string logicalOperator) =>
-        sqlWhereClause.MatchOperator switch
+        if (clause.MatchOperator == MatchOperator.And)
         {
-            MatchOperator.Between => GetBetweenOperatorConditionSql(sqlWhereClause, parameters, logicalOperator),
-            MatchOperator.Like => GetLikeOrNotLikeOperatorConditionSql(sqlWhereClause, parameters, logicalOperator),
-            MatchOperator.NotLike => GetLikeOrNotLikeOperatorConditionSql(sqlWhereClause, parameters, logicalOperator),
-            _ => GetOtherOperatorConditionSql(sqlWhereClause, parameters, logicalOperator)
-        };
+            return GetRequiredFieldName(clause);
+        }
 
-    private static string GetBetweenOperatorConditionSql(
-        SqlWhereClauseInfoDto sqlWhereClause,
-        DynamicParameters parameters,
-        string logicalOperator)
-    {
-        var fieldValueInfos = sqlWhereClause.FieldValueInfos ?? new List<FieldValueInfoDto>();
-        if (!fieldValueInfos.Any())
+        if (!Enum.IsDefined(clause.MatchOperator))
+        {
+            throw new LogicBusinessException($"不支持的操作符{clause.MatchOperator}");
+        }
+
+        if (clause.FieldValueInfos is not { Count: > 0 } fields)
         {
             return string.Empty;
         }
 
-        var sqlOperation = SqlOperationFactory.CreateSqlOperation(sqlWhereClause.MatchOperator);
-        var (beginTime, endTime) = GetTimeZoneWhereCondition(fieldValueInfos);
-        if (beginTime.HasValue && endTime.HasValue)
+        var field = GetRequiredFieldName(clause);
+        var operation = SqlOperationFactory.CreateSqlOperation(clause.MatchOperator);
+        if (clause.MatchOperator == MatchOperator.Between)
         {
-            return $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), beginTime.Value, endTime.Value, parameters)}";
+            var (begin, end) = GetTimeZoneWhereCondition(fields);
+            return begin.HasValue && end.HasValue
+                ? operation.GetSqlSentenceResult(field, begin.Value, end.Value, parameters).Trim()
+                : string.Empty;
         }
 
-        return string.Empty;
-    }
-
-    private static string GetLikeOrNotLikeOperatorConditionSql(
-        SqlWhereClauseInfoDto sqlWhereClause,
-        DynamicParameters parameters,
-        string logicalOperator)
-    {
-        var fieldValueInfos = sqlWhereClause.FieldValueInfos ?? new List<FieldValueInfoDto>();
-        if (!fieldValueInfos.Any())
+        var values = fields.Where(x => !string.IsNullOrWhiteSpace(x.Value?.ToString()))
+            .Select(x => x.Value).ToList();
+        if (values.Count == 0)
         {
-            return string.Empty;
+            values = fields.Select(x => x.Code).ToList();
         }
 
-        var sqlOperation = SqlOperationFactory.CreateSqlOperation(sqlWhereClause.MatchOperator);
-        var valuesList = fieldValueInfos
-            .Where(x => x.Value?.ToString().IsNotNullOrWhiteSpace() == true)
-            .Select(t => t.Value)
-            .ToList();
-
-        if (valuesList.Any())
+        if (clause.MatchOperator is MatchOperator.Like or MatchOperator.NotLike)
         {
-            var stringValue = valuesList.First().ToString() ?? string.Empty;
-            return $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), stringValue, parameters)} ";
+            return operation.GetSqlSentenceResult(field, values[0]?.ToString() ?? string.Empty, parameters);
         }
 
-        var codeValue = fieldValueInfos.Select(x => x.Code).FirstOrDefault();
-        return $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), codeValue?.ToString() ?? string.Empty, parameters)} ";
-    }
-
-    private static string GetOtherOperatorConditionSql(
-        SqlWhereClauseInfoDto sqlWhereClause,
-        DynamicParameters parameters,
-        string logicalOperator)
-    {
-        var fieldValueInfos = sqlWhereClause.FieldValueInfos ?? new List<FieldValueInfoDto>();
-        if (fieldValueInfos.Count == 0)
+        if (clause.MatchOperator is MatchOperator.In or MatchOperator.NotIn)
         {
-            return string.Empty;
+            return operation.GetSqlSentenceResult(field, values, parameters, clause.ValueType);
         }
 
-        var sqlOperation = SqlOperationFactory.CreateSqlOperation(sqlWhereClause.MatchOperator);
-        var values = fieldValueInfos
-            .Where(x => x.Value?.ToString().IsNotNullOrWhiteSpace() == true)
-            .Select(x => x.Value)
-            .ToList();
-
-        return values.Count switch
+        if (values.Count != 1)
         {
-            1 => $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), values.First(), parameters, sqlWhereClause.ValueType)} ",
-            > 1 => $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), values, parameters, sqlWhereClause.ValueType)} ",
-            _ => $" {logicalOperator} {sqlOperation.GetSqlSentenceResult(GetRequiredFieldName(sqlWhereClause), fieldValueInfos.Select(x => x.Code), parameters, sqlWhereClause.ValueType)} "
-        };
+            throw new ArgumentException("比较操作符只能指定一个值，多值匹配请使用 In 或 NotIn。", nameof(clause));
+        }
+
+        return operation.GetSqlSentenceResult(field, values[0], parameters, clause.ValueType).Trim();
     }
 
     private static string GetRequiredFieldName(SqlWhereClauseInfoDto sqlWhereClause)

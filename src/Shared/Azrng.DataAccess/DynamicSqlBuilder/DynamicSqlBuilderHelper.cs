@@ -11,7 +11,7 @@ namespace Azrng.Database.DynamicSqlBuilder;
 public static class DynamicSqlBuilderHelper
 {
     /// <summary>
-    /// 创建SQL查询语句 (参数化查询,支持long等多种类型)
+    /// 生成参数化查询或计数 SQL。必要条件仅接受可信 SQL 片段，外部值应通过条件列表绑定。
     /// </summary>
     /// <returns>SQL语句和DynamicParameters对象</returns>
     public static (string Sql, DynamicParameters Parameters) BuilderSqlQueryStatementGeneric(
@@ -26,50 +26,13 @@ public static class DynamicSqlBuilderHelper
         List<SortFieldDto>? sortFields = null,
         bool isQueryTotalCount = false)
     {
-        ValidateBuilderInputs(tableName, queryResultFields, sqlWhereClauses, inOperatorFields, notInOperatorFields, sortFields);
-
         var parameters = new DynamicParameters();
-        var normalizedNecessaryCondition = SqlBuilderInputValidator.NormalizeNecessaryCondition(necessaryCondition);
-        var dialect = SqlBuilderConfigurer.GetCurrentOptions().Dialect;
-        var orderByClause = GetOrderByClause(sortFields);
+        var whereSql = BuildWhereSql(tableName, necessaryCondition, queryResultFields, sqlWhereClauses,
+            inOperatorFields, notInOperatorFields, sortFields, parameters);
+        var sql = isQueryTotalCount
+            ? $"SELECT COUNT(1) FROM {tableName} {whereSql}"
+            : BuildQuerySql(tableName, queryResultFields, whereSql, pageIndex, pageSize, sortFields);
 
-        var querySqlBuilder = new StringBuilder();
-        var basicTemplate = isQueryTotalCount
-            ? $" SELECT COUNT(1) FROM {tableName} {normalizedNecessaryCondition} "
-            : $" SELECT {string.Join(",", queryResultFields)} FROM {tableName} {normalizedNecessaryCondition}";
-        querySqlBuilder.Append(basicTemplate);
-
-        foreach (var sqlWhereClauseItem in sqlWhereClauses ?? new List<SqlWhereClauseInfoDto>())
-        {
-            querySqlBuilder.Append(SqlWhereClauseHelper.SplicingWhereConditionSql(sqlWhereClauseItem, parameters));
-        }
-
-        if (inOperatorFields?.Any() == true)
-        {
-            querySqlBuilder.Append(SpecialHandlerInOperator(inOperatorFields, MatchOperator.In, parameters));
-        }
-
-        if (notInOperatorFields?.Any() == true)
-        {
-            querySqlBuilder.Append(SpecialHandlerNotInOperator(notInOperatorFields, MatchOperator.NotIn, parameters));
-        }
-
-        if (!isQueryTotalCount)
-        {
-            if (pageIndex.HasValue && pageSize.HasValue)
-            {
-                var pagingSql = SqlDialectService.GetPagingSql(querySqlBuilder.ToString(), pageIndex.Value, pageSize.Value, orderByClause, dialect);
-                querySqlBuilder.Clear();
-                querySqlBuilder.Append(pagingSql);
-            }
-            else if (!string.IsNullOrWhiteSpace(orderByClause))
-            {
-                querySqlBuilder.Append(SqlConstant.SortOperatorOrderBy)
-                    .Append(orderByClause);
-            }
-        }
-
-        var sql = querySqlBuilder.ToString();
         NotifySqlGenerated(sql, parameters);
         return (sql, parameters);
     }
@@ -78,7 +41,7 @@ public static class DynamicSqlBuilderHelper
     /// 创建SQL查询语句 (参数化查询 - 分页查询)
     /// </summary>
     /// <param name="tableName">表名称</param>
-    /// <param name="necessaryCondition">必要的where条件内容 格式: Where xx列=xx具体值 </param>
+    /// <param name="necessaryCondition">可信的固定 SQL 条件，以 WHERE、AND 或 OR 开头。无固定条件时传入空字符串。</param>
     /// <param name="queryResultFields">查询的结果列</param>
     /// <param name="sqlWhereClauses">SQLWhere条件子句列信息集合</param>
     /// <param name="inOperatorFields">in 查询的列筛选</param>
@@ -98,45 +61,62 @@ public static class DynamicSqlBuilderHelper
         int? pageSize = null,
         IReadOnlyCollection<SortFieldDto>? sortFields = null)
     {
-        ValidateBuilderInputs(tableName, queryResultFields, sqlWhereClauses, inOperatorFields, notInOperatorFields, sortFields);
-
         var parameters = new DynamicParameters();
-        var normalizedNecessaryCondition = SqlBuilderInputValidator.NormalizeNecessaryCondition(necessaryCondition);
-        var dialect = SqlBuilderConfigurer.GetCurrentOptions().Dialect;
-        var orderByClause = GetOrderByClause(sortFields);
-
-        var whereSqlBuilder = new StringBuilder();
-        foreach (var sqlWhereClauseItem in sqlWhereClauses ?? new List<SqlWhereClauseInfoDto>())
-        {
-            whereSqlBuilder.Append(SqlWhereClauseHelper.SplicingWhereConditionSql(sqlWhereClauseItem, parameters));
-        }
-
-        if (inOperatorFields?.Any() == true)
-        {
-            whereSqlBuilder.Append(SpecialHandlerInOperator(inOperatorFields, MatchOperator.In, parameters));
-        }
-
-        if (notInOperatorFields?.Any() == true)
-        {
-            whereSqlBuilder.Append(SpecialHandlerNotInOperator(notInOperatorFields, MatchOperator.NotIn, parameters));
-        }
-
-        var whereSql = whereSqlBuilder.ToString();
-        var countSql = $" SELECT COUNT(1) FROM {tableName} {normalizedNecessaryCondition} {whereSql}";
-        var querySql = $" SELECT {string.Join(",", queryResultFields)} FROM {tableName} {normalizedNecessaryCondition} {whereSql}";
-
-        if (pageIndex.HasValue && pageSize.HasValue)
-        {
-            querySql = SqlDialectService.GetPagingSql(querySql, pageIndex.Value, pageSize.Value, orderByClause, dialect);
-        }
-        else if (!string.IsNullOrWhiteSpace(orderByClause))
-        {
-            querySql = $"{querySql}{SqlConstant.SortOperatorOrderBy}{orderByClause}";
-        }
+        var whereSql = BuildWhereSql(tableName, necessaryCondition, queryResultFields, sqlWhereClauses,
+            inOperatorFields, notInOperatorFields, sortFields, parameters);
+        var countSql = $"SELECT COUNT(1) FROM {tableName} {whereSql}";
+        var querySql = BuildQuerySql(tableName, queryResultFields, whereSql, pageIndex, pageSize, sortFields);
 
         NotifySqlGenerated(querySql, parameters);
         NotifySqlGenerated(countSql, parameters);
         return (querySql, countSql, parameters);
+    }
+
+    private static string BuildWhereSql(
+        string tableName,
+        string necessaryCondition,
+        List<string> queryResultFields,
+        IEnumerable<SqlWhereClauseInfoDto>? sqlWhereClauses,
+        List<InOperatorFieldDto>? inOperatorFields,
+        List<NotInOperatorFieldDto>? notInOperatorFields,
+        IEnumerable<SortFieldDto>? sortFields,
+        DynamicParameters parameters)
+    {
+        ValidateBuilderInputs(tableName, queryResultFields, inOperatorFields, notInOperatorFields, sortFields);
+
+        var initialCondition = SqlBuilderInputValidator.NormalizeNecessaryCondition(necessaryCondition);
+        var conditions = SqlWhereClauseHelper.BuildConditions(sqlWhereClauses ?? [], parameters,
+            SqlBuilderConfigurer.GetCurrentOptions().EnableFieldNameValidation, initialCondition);
+
+        // 没有前置条件时，首个 OR 不能与恒真条件拼接，否则会返回所有行。
+        var whereSql = conditions.Length > 0 ? $"WHERE {conditions}" : "WHERE 1=1";
+
+        if (inOperatorFields is { Count: > 0 })
+        {
+            whereSql += SpecialHandlerInOperator(inOperatorFields, MatchOperator.In, parameters);
+        }
+
+        if (notInOperatorFields is { Count: > 0 })
+        {
+            whereSql += SpecialHandlerNotInOperator(notInOperatorFields, MatchOperator.NotIn, parameters);
+        }
+
+        return whereSql;
+    }
+
+    private static string BuildQuerySql(
+        string tableName, List<string> queryResultFields, string whereSql,
+        int? pageIndex, int? pageSize, IEnumerable<SortFieldDto>? sortFields)
+    {
+        var sql = $"SELECT {string.Join(",", queryResultFields)} FROM {tableName} {whereSql}";
+        var orderByClause = GetOrderByClause(sortFields);
+        if (pageIndex.HasValue && pageSize.HasValue)
+        {
+            return SqlDialectService.GetPagingSql(sql, pageIndex.Value, pageSize.Value, orderByClause,
+                SqlBuilderConfigurer.GetCurrentOptions().Dialect);
+        }
+
+        return orderByClause.Length == 0 ? sql : $"{sql}{SqlConstant.SortOperatorOrderBy}{orderByClause}";
     }
 
     private static string SpecialHandlerInOperator(
@@ -188,7 +168,6 @@ public static class DynamicSqlBuilderHelper
     private static void ValidateBuilderInputs(
         string tableName,
         List<string> queryResultFields,
-        IEnumerable<SqlWhereClauseInfoDto>? sqlWhereClauses,
         IEnumerable<InOperatorFieldDto>? inOperatorFields,
         IEnumerable<NotInOperatorFieldDto>? notInOperatorFields,
         IEnumerable<SortFieldDto>? sortFields)
@@ -211,11 +190,6 @@ public static class DynamicSqlBuilderHelper
             throw new ArgumentException($"查询字段包含无效字段名: {string.Join(", ", invalidFields)}", nameof(queryResultFields));
         }
 
-        foreach (var whereClause in sqlWhereClauses ?? Enumerable.Empty<SqlWhereClauseInfoDto>())
-        {
-            ValidateWhereClause(whereClause);
-        }
-
         foreach (var inField in inOperatorFields ?? Enumerable.Empty<InOperatorFieldDto>())
         {
             FieldNameValidator.ValidateFieldName(inField.Field, nameof(inOperatorFields));
@@ -230,28 +204,6 @@ public static class DynamicSqlBuilderHelper
         {
             FieldNameValidator.ValidateFieldName(sortField.Field, nameof(sortFields));
         }
-    }
-
-    private static void ValidateWhereClause(SqlWhereClauseInfoDto whereClause)
-    {
-        if (whereClause == null)
-        {
-            return;
-        }
-
-        SqlBuilderInputValidator.NormalizeLogicalOperator(whereClause.LogicalOperator);
-
-        if (whereClause.NestedChildrens?.Any() == true)
-        {
-            foreach (var childClause in whereClause.NestedChildrens)
-            {
-                ValidateWhereClause(childClause);
-            }
-
-            return;
-        }
-
-        FieldNameValidator.ValidateFieldName(whereClause.FieldName, nameof(whereClause.FieldName));
     }
 
     private static string GetOrderByClause(IEnumerable<SortFieldDto>? sortFields)

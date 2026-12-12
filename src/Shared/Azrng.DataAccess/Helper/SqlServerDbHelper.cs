@@ -64,7 +64,7 @@ namespace Azrng.DataAccess.Helper
             string? orderColumn = null,
             string? orderDirection = null)
         {
-            SqlPaginationValidator.ValidatePageArguments(pageIndex, pageSize);
+            var offset = SqlPaginationValidator.GetOffset(pageIndex, pageSize);
 
             var orderData = "(SELECT NULL)";
             var normalizedOrderColumn = SqlPaginationValidator.NormalizeOrderColumn(orderColumn);
@@ -75,7 +75,7 @@ namespace Azrng.DataAccess.Helper
             }
 
             var sql = $"SELECT *, ROW_NUMBER() OVER (ORDER BY {orderData}) AS RowNumber FROM ({sourceSql}) t";
-            return $"SELECT * FROM ({sql}) t2 WHERE RowNumber BETWEEN {(pageIndex - 1) * pageSize + 1} AND {pageIndex * pageSize}";
+            return $"SELECT * FROM ({sql}) t2 WHERE RowNumber BETWEEN {offset + 1} AND {offset + pageSize}";
         }
     }
 }

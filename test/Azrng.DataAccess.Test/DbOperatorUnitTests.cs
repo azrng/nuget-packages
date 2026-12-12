@@ -133,6 +133,22 @@ public class DbOperatorUnitTests
     }
 
     [Fact]
+    public void PaginationBuilders_ShouldKeepLargeRowNumbersPositive()
+    {
+        foreach (var helper in CreateHelpersForPaging())
+        {
+            var sql = helper.BuildSplitPageSql("select id from users", 50001, 50000, "id", "ASC");
+            var expected = helper switch
+            {
+                SqlServerDbHelper => "BETWEEN 2500000001 AND 2500050000",
+                OracleDbHelper => "> 2500000000 AND Reserved_Field_RowNumber <= 2500050000",
+                _ => "LIMIT 50000 OFFSET 2500000000"
+            };
+            Assert.Contains(expected, sql, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void MySqlHelper_ShouldRespectPoolingConfiguration()
     {
         var helper = new MySqlDbHelper(new DataSourceConfig
@@ -241,6 +257,31 @@ public class DbOperatorUnitTests
     }
 
     [Fact]
+    public void MaskConnectionString_ShouldPreserveNonSensitiveFieldsAroundQuotedCredentials()
+    {
+        var masked = DataSourceConnectionStringBuilder.MaskConnectionString(
+            "Host=localhost;Uid='user;name';Pwd=\"part;two\";Database=sample");
+
+        var parsed = new DbConnectionStringBuilder { ConnectionString = masked };
+        Assert.Equal("***", parsed["Uid"]);
+        Assert.Equal("***", parsed["Pwd"]);
+        Assert.Equal("sample", parsed["Database"]);
+    }
+
+    [Theory]
+    [InlineData("Host=localhost;Password=\"part;tail\";Broken=\"open")]
+    [InlineData("Host=localhost;PwD= 'part;tail")]
+    [InlineData("Host=localhost;User Id=\"part;tail")]
+    public void MaskConnectionString_ShouldNotExposeQuotedCredentialsOnParseFailure(string input)
+    {
+        var masked = DataSourceConnectionStringBuilder.MaskConnectionString(input);
+
+        Assert.Contains("***", masked);
+        Assert.DoesNotContain("part", masked);
+        Assert.DoesNotContain("tail", masked);
+    }
+
+    [Fact]
     public void DbHelper_ShouldExposeMaskedConnectionString()
     {
         var helper = new SqlServerDbHelper(new DataSourceConfig
@@ -340,6 +381,7 @@ public class DbOperatorUnitTests
         yield return new OracleDbHelper("Data Source=localhost;User Id=user;Password=pwd;");
         yield return new PostgresSqlDbHelper("Host=localhost;Port=5432;Database=test;Username=postgres;Password=pwd;");
         yield return new SqliteDbHelper("Data Source=:memory:;");
+        yield return new ClickHouseDbHelper("Host=localhost;");
     }
 
     private static DataSourceConfig CreateConfig(DatabaseType type)

@@ -64,7 +64,7 @@ namespace Azrng.DataAccess.Helper
             string? orderColumn = null,
             string? orderDirection = null)
         {
-            SqlPaginationValidator.ValidatePageArguments(pageIndex, pageSize);
+            var offset = SqlPaginationValidator.GetOffset(pageIndex, pageSize);
 
             var normalizedOrderColumn = SqlPaginationValidator.NormalizeOrderColumn(orderColumn);
             var normalizedOrderDirection = SqlPaginationValidator.NormalizeOrderDirection(orderDirection);
@@ -73,7 +73,7 @@ namespace Azrng.DataAccess.Helper
                 sourceSql += $" ORDER BY {normalizedOrderColumn} {normalizedOrderDirection}";
             }
 
-            sourceSql += $" LIMIT {pageSize} OFFSET {(pageIndex - 1) * pageSize}";
+            sourceSql += $" LIMIT {pageSize} OFFSET {offset}";
             return sourceSql;
         }
     }
