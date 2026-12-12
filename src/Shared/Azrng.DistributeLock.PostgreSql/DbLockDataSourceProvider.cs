@@ -92,10 +92,18 @@ internal class DbLockDataSourceProvider : PollingLockDataSource
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync().ConfigureAwait(false);
+        // 普通 UPDATE 可能在等待行锁前就判断了有效期。先锁定目标行，再按当时的数据库时间复查。
         var sql = $"""
-            UPDATE {_schema}.{_table}
+            WITH held AS (
+                SELECT key, value, expire_time FROM {_schema}.{_table}
+                WHERE key = @lockKey AND value = @lockValue
+                FOR UPDATE
+            )
+            UPDATE {_schema}.{_table} AS target
             SET expire_time = (clock_timestamp() AT TIME ZONE 'utc') + make_interval(secs => @seconds)
-            WHERE key = @lockKey AND value = @lockValue AND expire_time > (clock_timestamp() AT TIME ZONE 'utc');
+            FROM held
+            WHERE target.key = held.key AND target.value = held.value
+              AND held.expire_time > (clock_timestamp() AT TIME ZONE 'utc');
             """;
         return await connection.ExecuteAsync(sql, new { lockKey, lockValue, seconds = extendTime.TotalSeconds })
             .ConfigureAwait(false) == 1;

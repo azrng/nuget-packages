@@ -63,6 +63,39 @@ public class AcquisitionTest
     }
 
     [PostgresFact]
+    public async Task RenewalWaitingForRowLockDoesNotReviveExpiredLease()
+    {
+        var key = Guid.NewGuid().ToString();
+        await using var db = new NpgsqlConnection(_options.ConnectionString);
+        await db.OpenAsync();
+        var lease = TimeSpan.FromMilliseconds(1500);
+        await using var owner = await _provider.LockAsync(key, lease);
+        Assert.NotNull(owner);
+
+        // 只锁住行而不更新它，迫使后台续期在判断所有权和落库之间等待。
+        var read = $"SELECT expire_time FROM {_options.Schema}.{_options.Table} WHERE key = @key FOR UPDATE";
+        await using var tx = await db.BeginTransactionAsync();
+        var initial = await db.QuerySingleAsync<DateTime>(read, new { key }, tx);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = owner.LockLostToken.Register(() => lost.TrySetResult());
+
+        // 客户端从发出命令开始计时，可能比数据库提前通知丢锁。持有行锁满一个租期再解除阻塞。
+        await Task.Delay(lease);
+        await lost.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var waiting = await db.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            transaction: tx);
+        Assert.True(waiting, "续期未在目标行锁上等待");
+        await tx.RollbackAsync();
+
+        // 重新取得行锁，等待在前面排队的续期执行完毕。
+        var after = await db.QuerySingleOrDefaultAsync<DateTime?>(read, new { key });
+        Assert.True(after == null || after == initial, "过期锁被迟到的续期重新延长");
+        await using var next = await _provider.LockAsync(key, getLockTimeOut: TimeSpan.Zero);
+        Assert.NotNull(next);
+    }
+
+    [PostgresFact]
     public async Task ZeroWaitDoesNotWaitForUncommittedInsert()
     {
         var key = Guid.NewGuid().ToString();

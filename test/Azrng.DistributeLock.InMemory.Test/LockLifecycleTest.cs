@@ -64,6 +64,51 @@ public class LockLifecycleTest
     }
 
     [Fact]
+    public async Task UnusedExpiredKeyIsCollectedWithoutFurtherRequests()
+    {
+        var key = await AbandonUniqueKey();
+        await AssertCollectedAsync(key);
+        GC.KeepAlive(_provider);
+    }
+
+    [Fact]
+    public async Task CleanupDoesNotKeepUnusedProviderAliveForLongLease()
+    {
+        var key = await AbandonProvider();
+        await AssertCollectedAsync(key);
+    }
+
+    private static async Task AssertCollectedAsync(WeakReference reference)
+    {
+        for (var i = 0; i < 20 && reference.IsAlive; i++)
+        {
+            await Task.Delay(150);
+            GC.Collect();
+        }
+
+        Assert.False(reference.IsAlive);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> AbandonProvider()
+    {
+        var provider = new InMemoryLockProvider(NullLogger<InMemoryLockProvider>.Instance);
+        var key = Guid.NewGuid().ToString();
+        var owner = await provider.LockAsync(key, TimeSpan.FromMinutes(10), autoExtend: false);
+        Assert.NotNull(owner);
+        return new WeakReference(key);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<WeakReference> AbandonUniqueKey()
+    {
+        var key = Guid.NewGuid().ToString();
+        var owner = await _provider.LockAsync(key, TimeSpan.FromMilliseconds(150), autoExtend: false);
+        Assert.NotNull(owner);
+        return new WeakReference(key);
+    }
+
+    [Fact]
     public async Task UnexpectedCancellationIsRetriedAndNotifiesLoss()
     {
         var source = new TestSource { Renew = () => Task.FromCanceled<bool>(new CancellationToken(true)) };
