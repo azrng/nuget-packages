@@ -20,7 +20,7 @@ Install-Package Common.Cache.MemoryCache
 或：
 
 ```bash
-dotnet add package Common.Cache.MemoryCache
+dotnet add package Common.Cache.MemoryCache --version 3.1.0
 ```
 
 ## 服务注册
@@ -112,7 +112,9 @@ await _cacheProvider.ExpireAsync("visit:count", TimeSpan.FromMinutes(1));
 
 - key 不存在时从 0 开始累加；已有值不是整数时抛出异常
 - 新建计数器**不设置过期时间**（不套用 `DefaultExpiry`，与 Redis `INCR` 语义对齐），需要过期请显式调用 `ExpireAsync`
-- 自增/自减不会重建缓存条目，已通过 `ExpireAsync` 设置的过期时间保持不变
+- 通过本 Provider 写入的整数首次参与计数时保留原过期截止时间。直接通过 `IMemoryCache` 写入的条目无法读取原过期时间
+- 并发调用各自返回本次操作的结果。`GetOrCreateAsync<long>` 命中计数器时直接读取当前值
+- 计数溢出或减量为 `long.MinValue` 时抛出 `OverflowException`，计数保持不变
 - 内存实现只保证**单节点**内的原子性；多实例部署请使用 `Common.Cache.Redis` 的分布式计数
 - 计数器可通过 `GetAsync` / `GetAsync<long>` / `ExistAsync` / `RemoveAsync` 正常读取和删除
 
@@ -166,6 +168,8 @@ var value = await _cacheProvider.GetAsync<bool>("bool:false"); // false
 - `false`：记录日志后降级处理。从 `3.1.0` 起，`GetOrCreateAsync` 缓存读失败时按"未命中"处理，回源执行工厂方法返回真实数据；缓存写失败时不影响已取得的数据返回（3.1.0 之前的版本会直接返回 `default`，可能把缓存故障放大为业务拿到假数据）
 
 `FailThrowException` 只控制缓存读取、写入等缓存组件自身异常。`GetOrCreateAsync` 的工厂方法用于加载业务数据，工厂方法抛出的异常会始终原样透出，避免把数据库、远程服务或业务加载失败误判为缓存未命中。
+
+关闭异常抛出后，普通读取失败返回默认值，写入、删除、设置过期和存在性检查失败返回 `false`，批量删除失败返回 0，批量读取失败返回空字典。批量操作不会撤销失败前已完成的删除。计数操作失败时始终抛出异常。
 
 ### 4. 并发访问同一个 Key 时会做单 Key 同步
 

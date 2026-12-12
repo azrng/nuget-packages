@@ -14,7 +14,7 @@ public class BatchTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestExecuteBatchAsync()
     {
         // Arrange
@@ -38,10 +38,11 @@ public class BatchTests
         Assert.Equal(3, affectedRows);
 
         // Cleanup
-        await _dapperRepository.ExecuteAsync(@"UPDATE example.""user"" SET deleted = true WHERE account LIKE @Pattern", new { Pattern = $"batch%_{timestamp}" });
+        await _dapperRepository.ExecuteAsync(@"UPDATE example.""user"" SET deleted = true WHERE account = ANY(@Accounts)",
+            new { Accounts = new[] { $"batch1_{timestamp}", $"batch2_{timestamp}", $"batch3_{timestamp}" } });
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestExecuteBatch_Sync()
     {
         // Arrange
@@ -64,6 +65,7 @@ public class BatchTests
         Assert.Equal(2, affectedRows);
 
         // Cleanup
-        _dapperRepository.Execute(@"UPDATE example.""user"" SET deleted = true WHERE account LIKE @Pattern", new { Pattern = $"syncbatch%_{timestamp}" });
+        _dapperRepository.Execute(@"UPDATE example.""user"" SET deleted = true WHERE account = ANY(@Accounts)",
+            new { Accounts = new[] { $"syncbatch1_{timestamp}", $"syncbatch2_{timestamp}" } });
     }
 }

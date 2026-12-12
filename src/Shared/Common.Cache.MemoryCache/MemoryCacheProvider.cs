@@ -34,31 +34,13 @@ namespace Azrng.Cache.MemoryCache
             _keyManager = keyManager ?? throw new ArgumentNullException(nameof(keyManager));
         }
 
-        public Task<string?> GetAsync(string key)
-        {
-            EnsureKey(key);
-
-            if (_cache.TryGetValue(key, out var raw) && raw is CounterBox box)
-            {
-                return Task.FromResult<string?>(
-                    Interlocked.Read(ref box.Value).ToString(CultureInfo.InvariantCulture));
-            }
-
-            return Task.FromResult<string?>(_cache.Get<string>(key));
-        }
+        public Task<string?> GetAsync(string key) => GetAsync<string>(key);
 
         public Task<T?> GetAsync<T>(string key)
         {
             EnsureKey(key);
-
-            if (_cache.TryGetValue(key, out var raw) && raw is CounterBox box)
-            {
-                var counter = Interlocked.Read(ref box.Value);
-                var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-                return Task.FromResult((T?)Convert.ChangeType(counter, targetType, CultureInfo.InvariantCulture));
-            }
-
-            return Task.FromResult<T?>(_cache.Get<T>(key));
+            return Task.FromResult(ExecuteCacheOperation(() =>
+                TryReadValue(key, out T? value, throwOnTypeMismatch: true) ? value : default, default(T)));
         }
 
         public Task<T> GetOrCreateAsync<T>(string key, Func<T> getData, TimeSpan? expiry = null)
@@ -75,16 +57,7 @@ namespace Azrng.Cache.MemoryCache
 
         public Task<bool> SetAsync(string key, string value, TimeSpan? expiry = null)
         {
-            EnsureKey(key);
-
-            if (!ShouldCacheValue(value))
-            {
-                _logger.LogInformation("{Reason}，不写入内存缓存，key:{Key}", GetSkipCacheReason(value), key);
-                return Task.FromResult(false);
-            }
-
-            SetCore(key, value, expiry ?? _memoryConfig.DefaultExpiry);
-            return Task.FromResult(true);
+            return SetAsync<string>(key, value, expiry);
         }
 
         public Task<bool> SetAsync<T>(string key, T value, TimeSpan? expiry = null)
@@ -97,17 +70,22 @@ namespace Azrng.Cache.MemoryCache
                 return Task.FromResult(false);
             }
 
-            SetCore(key, value, expiry ?? _memoryConfig.DefaultExpiry);
-            return Task.FromResult(true);
+            return Task.FromResult(ExecuteCacheOperation(() =>
+            {
+                SetCore(key, value, expiry ?? _memoryConfig.DefaultExpiry);
+                return true;
+            }, false));
         }
 
         public Task<bool> RemoveAsync(string key)
         {
             EnsureKey(key);
-
-            _cache.Remove(key);
-            _keyManager.UntrackKey(key);
-            return Task.FromResult(true);
+            return Task.FromResult(ExecuteCacheOperation(() =>
+            {
+                _cache.Remove(key);
+                _keyManager.UntrackKey(key);
+                return true;
+            }, false));
         }
 
         public Task<int> RemoveAsync(IEnumerable<string> keys)
@@ -127,8 +105,13 @@ namespace Azrng.Cache.MemoryCache
                 return Task.FromResult(0);
             }
 
+            return Task.FromResult(ExecuteCacheOperation(() => RemoveKeys(keyList), 0));
+        }
+
+        private int RemoveKeys(IEnumerable<string> keys)
+        {
             var removedCount = 0;
-            foreach (var item in keyList)
+            foreach (var item in keys)
             {
                 if (_cache.TryGetValue(item, out _))
                 {
@@ -139,11 +122,10 @@ namespace Azrng.Cache.MemoryCache
                 _keyManager.UntrackKey(item);
             }
 
-            _logger.LogInformation("批量删除缓存完成，成功删除 {RemovedCount} 个key，总共 {TotalCount} 个key", removedCount, keyList.Length);
-            return Task.FromResult(removedCount);
+            return removedCount;
         }
 
-        public async Task<bool> RemoveMatchKeyAsync(string prefixMatchStr)
+        public Task<bool> RemoveMatchKeyAsync(string prefixMatchStr)
         {
             EnsureKey(prefixMatchStr, nameof(prefixMatchStr));
 
@@ -151,33 +133,33 @@ namespace Azrng.Cache.MemoryCache
             var cacheKeys = GetAllKeys();
             var matchedKeys = cacheKeys.Where(key => matcher.IsMatch(key)).ToArray();
 
-            if (matchedKeys.Length == 0)
+            return Task.FromResult(ExecuteCacheOperation(() =>
             {
+                RemoveKeys(matchedKeys);
                 return true;
-            }
-
-            await RemoveAsync(matchedKeys);
-            return true;
+            }, false));
         }
 
         public Task<bool> ExpireAsync(string key, TimeSpan expire)
         {
             EnsureKey(key);
-
-            if (_cache.TryGetValue(key, out var value))
+            return Task.FromResult(ExecuteCacheOperation(() =>
             {
-                SetCore(key, value, expire);
-                return Task.FromResult(true);
-            }
+                if (_cache.TryGetValue(key, out var value))
+                {
+                    SetCore(key, value, expire);
+                    return true;
+                }
 
-            _keyManager.UntrackKey(key);
-            return Task.FromResult(false);
+                _keyManager.UntrackKey(key);
+                return false;
+            }, false));
         }
 
         public Task<bool> ExistAsync(string key)
         {
             EnsureKey(key);
-            return Task.FromResult(_cache.TryGetValue(key, out _));
+            return Task.FromResult(ExecuteCacheOperation(() => _cache.TryGetValue(key, out _), false));
         }
 
         public Task<long> IncrementAsync(string key, long value = 1)
@@ -187,7 +169,7 @@ namespace Azrng.Cache.MemoryCache
 
         public Task<long> DecrementAsync(string key, long value = 1)
         {
-            return IncrementCoreAsync(key, -value);
+            return IncrementCoreAsync(key, checked(-value));
         }
 
         private async Task<long> IncrementCoreAsync(string key, long delta)
@@ -197,7 +179,7 @@ namespace Azrng.Cache.MemoryCache
             // 快路径：计数器已存在时直接原子累加，不重建缓存条目，已设置的过期时间保持不变。
             if (_cache.TryGetValue(key, out var existing) && existing is CounterBox fastBox)
             {
-                return Interlocked.Add(ref fastBox.Value, delta);
+                return fastBox.Add(delta);
             }
 
             // 慢路径：首次创建或从已有整数值迁移，按 key 加锁保证计数器只创建一次。
@@ -205,7 +187,7 @@ namespace Azrng.Cache.MemoryCache
             {
                 if (_cache.TryGetValue(key, out var current) && current is CounterBox lockedBox)
                 {
-                    return Task.FromResult(Interlocked.Add(ref lockedBox.Value, delta));
+                    return Task.FromResult(lockedBox.Add(delta));
                 }
 
                 long initial = 0;
@@ -214,11 +196,12 @@ namespace Azrng.Cache.MemoryCache
                     throw new InvalidOperationException($"缓存值不是整数，无法执行自增/自减，key:{key}");
                 }
 
-                // 与 Redis INCR 语义对齐：新建计数器不设置过期时间，如需过期请调用 ExpireAsync。
-                // 注意：从已有非计数器条目迁移为计数器时，原条目的剩余过期时间无法读取，会被清除。
-                var box = new CounterBox { Value = initial + delta };
-                SetCore(key, box, expiry: null);
-                return Task.FromResult(box.Value);
+                // 新建计数器不过期；迁移普通整数时沿用原来的绝对截止时间。
+                var expiration = current == null ? null : _keyManager.GetExpiration(key);
+                var result = checked(initial + delta);
+                SetWithExpiration(key, new CounterBox { Value = result }, expiration);
+                // 发布后其他线程可能已修改计数，必须返回本次操作自己的结果。
+                return Task.FromResult(result);
             });
         }
 
@@ -251,26 +234,25 @@ namespace Azrng.Cache.MemoryCache
         {
             ArgumentNullException.ThrowIfNull(keys);
 
-            var dict = new Dictionary<string, object>();
-            foreach (var item in keys)
+            var requestedKeys = keys.ToArray();
+            return Task.FromResult(ExecuteCacheOperation(() =>
             {
-                if (!string.IsNullOrWhiteSpace(item) && _cache.TryGetValue(item, out var value))
+                var dict = new Dictionary<string, object>();
+                foreach (var item in requestedKeys)
                 {
-                    dict[item] = value is CounterBox box ? Interlocked.Read(ref box.Value) : value!;
+                    if (!string.IsNullOrWhiteSpace(item) && _cache.TryGetValue(item, out var value))
+                    {
+                        dict[item] = value is CounterBox box ? Interlocked.Read(ref box.Value) : value!;
+                    }
                 }
-            }
 
-            return Task.FromResult(dict);
+                return dict;
+            }, null) ?? new Dictionary<string, object>());
         }
 
         public Task RemoveAllKeyAsync()
         {
-            foreach (var key in GetAllKeys())
-            {
-                _cache.Remove(key);
-                _keyManager.UntrackKey(key);
-            }
-
+            ExecuteCacheOperation(() => RemoveKeys(GetAllKeys()), 0);
             return Task.CompletedTask;
         }
 
@@ -355,7 +337,7 @@ namespace Azrng.Cache.MemoryCache
         {
             try
             {
-                return _cache.TryGetValue(key, out value);
+                return TryReadValue(key, out value);
             }
             catch (Exception ex)
             {
@@ -363,21 +345,65 @@ namespace Azrng.Cache.MemoryCache
             }
         }
 
-        private void SetCore<T>(string key, T value, TimeSpan? expiry)
+        private bool TryReadValue<T>(string key, out T? value, bool throwOnTypeMismatch = false)
         {
-            var entryOptions = CreateEntryOptions(key, expiry);
-            _cache.Set(key, value, entryOptions);
-            _keyManager.TrackKey(key);
-        }
-
-        private MemoryCacheEntryOptions CreateEntryOptions(string key, TimeSpan? expiry)
-        {
-            var options = new MemoryCacheEntryOptions();
-            if (expiry.HasValue)
+            if (_cache.TryGetValue(key, out var raw))
             {
-                options.AbsoluteExpirationRelativeToNow = expiry;
+                if (raw is CounterBox box)
+                {
+                    var target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+                    value = (T?)Convert.ChangeType(Interlocked.Read(ref box.Value), target, CultureInfo.InvariantCulture);
+                    return true;
+                }
+
+                if (raw is T typed)
+                {
+                    value = typed;
+                    return true;
+                }
+
+                // 普通读取保持原有强制转换语义，GetOrCreate 则把类型不匹配视为未命中。
+                if (throwOnTypeMismatch && raw != null)
+                {
+                    throw new InvalidCastException($"缓存值无法转换为 {typeof(T).Name}");
+                }
             }
 
+            value = default;
+            return false;
+        }
+
+        private TResult ExecuteCacheOperation<TResult>(Func<TResult> operation, TResult fallback)
+        {
+            try
+            {
+                return operation();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError("内存缓存操作失败，异常类型：{ErrorType}", ex.GetType().Name);
+                if (_memoryConfig.FailThrowException)
+                {
+                    throw;
+                }
+
+                return fallback;
+            }
+        }
+
+        private void SetCore<T>(string key, T value, TimeSpan expiry)
+        {
+            if (expiry <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(expiry));
+            }
+
+            SetWithExpiration(key, value, DateTimeOffset.UtcNow.Add(expiry));
+        }
+
+        private void SetWithExpiration<T>(string key, T value, DateTimeOffset? expiration)
+        {
+            var options = new MemoryCacheEntryOptions { AbsoluteExpiration = expiration };
             options.RegisterPostEvictionCallback(static (_, _, _, state) =>
             {
                 if (state is CacheEntryRegistration registration &&
@@ -387,7 +413,8 @@ namespace Azrng.Cache.MemoryCache
                 }
             }, new CacheEntryRegistration(key, _cache, _keyManager));
 
-            return options;
+            _cache.Set(key, value, options);
+            _keyManager.TrackKey(key, expiration);
         }
 
         /// <summary>
@@ -542,6 +569,20 @@ namespace Azrng.Cache.MemoryCache
         private sealed class CounterBox
         {
             public long Value;
+
+            public long Add(long delta)
+            {
+                // Interlocked.Add 溢出会回绕；先检查再原子替换，失败时不污染原值。
+                while (true)
+                {
+                    var current = Interlocked.Read(ref Value);
+                    var next = checked(current + delta);
+                    if (Interlocked.CompareExchange(ref Value, next, current) == current)
+                    {
+                        return next;
+                    }
+                }
+            }
         }
 
         private sealed class CacheProviderException : Exception

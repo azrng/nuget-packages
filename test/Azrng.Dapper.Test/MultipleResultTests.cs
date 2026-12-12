@@ -14,7 +14,7 @@ public class MultipleResultTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryMultipleAsync_TwoResults()
     {
         // Arrange
@@ -31,7 +31,7 @@ public class MultipleResultTests
         Assert.True(count.Count() >= 0);
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryMultipleAsync_ThreeResults()
     {
         // Arrange

@@ -14,7 +14,7 @@ public class PagedQueryTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryPagedAsync()
     {
         // Arrange
@@ -41,7 +41,7 @@ public class PagedQueryTests
         Assert.NotNull(result.Items);
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryPagedAsync_EmptyResult()
     {
         // Arrange

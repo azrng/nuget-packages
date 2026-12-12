@@ -1,5 +1,6 @@
 ﻿using Azrng.Dapper.Repository;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System;
 
 namespace Azrng.Dapper
@@ -20,8 +21,8 @@ namespace Azrng.Dapper
             var options = new DapperRepositoryOptions();
             configure?.Invoke(options);
 
-            services.AddSingleton(options);
-            services.AddScoped<IDapperRepository, DapperRepository>();
+            services.TryAddSingleton(options);
+            services.TryAddScoped<IDapperRepository, DapperRepository>();
 
             return services;
         }

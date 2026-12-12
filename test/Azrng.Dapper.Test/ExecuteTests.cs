@@ -14,7 +14,7 @@ public class ExecuteTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestInsertUserAsync()
     {
         // Arrange
@@ -51,38 +51,36 @@ public class ExecuteTests
         await _dapperRepository.ExecuteAsync(@"UPDATE example.""user"" SET deleted = true WHERE account = @Account", new { Account = account });
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestUpdateUserAsync()
     {
-        // Arrange
-        var userId = 1L;
-        var sql = @"UPDATE example.""user"" SET name = @name, modifyer = @modifyer, modify_time = @modifyTime
-                    WHERE id = @id AND deleted = false";
-
-        // Act
-        var result = await _dapperRepository.ExecuteAsync(sql,
-            new { id = userId, name = "Updated Name", modifyer = "test", modifyTime = DateTime.Now });
-
-        // Assert
-        Assert.True(result >= 0);
+        var id = await InsertTestRowAsync();
+        var result = await _dapperRepository.ExecuteAsync(
+            @"UPDATE example.""user"" SET name = @name WHERE id = @id AND deleted = false",
+            new { id, name = "Updated Name" });
+        Assert.Equal(1, result);
+        await _dapperRepository.ExecuteAsync(@"UPDATE example.""user"" SET deleted = true WHERE id = @id", new { id });
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestDeleteUserAsync()
     {
-        // Arrange
-        var userId = 1L;
-        var sql = @"UPDATE example.""user"" SET deleted = true
-                    WHERE id = @id";
-
-        // Act
-        var result = await _dapperRepository.ExecuteAsync(sql, new { id = userId });
-
-        // Assert
-        Assert.True(result >= 0);
+        var id = await InsertTestRowAsync();
+        var result = await _dapperRepository.ExecuteAsync(
+            @"UPDATE example.""user"" SET deleted = true WHERE id = @id AND deleted = false", new { id });
+        Assert.Equal(1, result);
     }
 
-    [Fact]
+    private Task<long> InsertTestRowAsync()
+    {
+        return _dapperRepository.ExecuteScalarAsync<long>(
+            @"INSERT INTO example.""user""
+              (account, pass_word, name, sex, credit, group_id, create_time, modify_time, deleted, disabled)
+              VALUES (@account, '', 'test', 1, 0, 1, now(), now(), false, false) RETURNING id",
+            new { account = $"test_{Guid.NewGuid():N}" });
+    }
+
+    [PostgresFact]
     public void TestExecute_Sync()
     {
         // Arrange

@@ -30,16 +30,18 @@ public class MemoryCacheCounterAndFallbackTest
     {
         var provider = CreateProvider();
 
+        var values = new System.Collections.Concurrent.ConcurrentBag<long>();
         var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
         {
             for (var i = 0; i < 1000; i++)
             {
-                await provider.IncrementAsync("counter:atomic");
+                values.Add(await provider.IncrementAsync("counter:atomic"));
             }
         }));
         await Task.WhenAll(tasks);
 
         Assert.Equal(8000, await provider.GetAsync<long>("counter:atomic"));
+        Assert.Equal(Enumerable.Range(1, 8000).Select(i => (long)i), values.OrderBy(i => i));
     }
 
     [Fact]
@@ -104,6 +106,56 @@ public class MemoryCacheCounterAndFallbackTest
         Assert.Equal("内存缓存读取失败", thrown.Message);
     }
 
+    [Fact]
+    public async Task GetOrCreate_ReadsExistingCounter()
+    {
+        var provider = CreateProvider();
+        await provider.IncrementAsync("count", 7);
+        Assert.Equal(7, await provider.GetOrCreateAsync("count", () => 99L));
+        Assert.Equal(7, await provider.GetOrCreateAsync("count", () => Task.FromResult(99)));
+        Assert.Equal(8, await provider.IncrementAsync("count"));
+    }
+
+    [Fact]
+    public async Task Increment_MigrationPreservesExpiry()
+    {
+        var provider = CreateProvider();
+        await provider.SetAsync("number", 5, TimeSpan.FromMinutes(1));
+        await provider.ExpireAsync("number", TimeSpan.FromMilliseconds(250));
+        Assert.Equal(6, await provider.IncrementAsync("number"));
+        await Task.Delay(500);
+        Assert.False(await provider.ExistAsync("number"));
+    }
+
+    [Fact]
+    public async Task Overflow_DoesNotChangeCounter()
+    {
+        var provider = CreateProvider();
+        await provider.SetAsync("number", long.MaxValue);
+        await Assert.ThrowsAsync<OverflowException>(() => provider.IncrementAsync("number"));
+        Assert.Equal(long.MaxValue, await provider.GetAsync<long>("number"));
+        await provider.IncrementAsync("counter", long.MaxValue);
+        await Assert.ThrowsAsync<OverflowException>(() => provider.IncrementAsync("counter"));
+        await Assert.ThrowsAsync<OverflowException>(() => provider.DecrementAsync("counter", long.MinValue));
+        Assert.Equal(long.MaxValue, await provider.GetAsync<long>("counter"));
+    }
+
+    [Fact]
+    public async Task CacheFailure_Disabled_ReturnsDefaultsExceptCounters()
+    {
+        var provider = CreateThrowingProvider(false);
+        Assert.Null(await provider.GetAsync("broken"));
+        Assert.Equal(0, await provider.GetAsync<int>("broken"));
+        Assert.False(await provider.SetAsync("broken", "test"));
+        Assert.False(await provider.SetAsync("broken", 42));
+        Assert.False(await provider.RemoveAsync("broken"));
+        Assert.False(await provider.ExpireAsync("broken", TimeSpan.FromMinutes(1)));
+        Assert.False(await provider.ExistAsync("broken"));
+        Assert.Equal(0, await provider.RemoveAsync(new[] { "broken" }));
+        Assert.Empty(await provider.GetAllAsync(new[] { "broken" }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.IncrementAsync("broken"));
+    }
+
     private static IMemoryCacheProvider CreateProvider()
     {
         var services = new ServiceCollection();
@@ -138,6 +190,7 @@ public class MemoryCacheCounterAndFallbackTest
 
         public void Remove(object key)
         {
+            throw new InvalidOperationException("remove boom");
         }
 
         public bool TryGetValue(object key, out object? value)

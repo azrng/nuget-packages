@@ -24,7 +24,7 @@ namespace Common.Cache.Redis
 
         public async Task<IRedisConnection> ConnectAsync(ConfigurationOptions configurationOptions)
         {
-            var connection = await ConnectionMultiplexer.ConnectAsync(configurationOptions);
+            var connection = await ConnectionMultiplexer.ConnectAsync(configurationOptions).ConfigureAwait(false);
             return new StackExchangeRedisConnection(connection, _logger);
         }
     }

@@ -14,7 +14,7 @@ public class QueryTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryAsync()
     {
         // Arrange
@@ -28,7 +28,7 @@ public class QueryTests
         Assert.NotNull(users);
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestQueryFirstOrDefaultAsync()
     {
         // Arrange
@@ -43,7 +43,7 @@ public class QueryTests
         Assert.NotNull(user);
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestQuery_Sync()
     {
         // Arrange
@@ -57,7 +57,7 @@ public class QueryTests
         Assert.NotNull(users);
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestQueryFirstOrDefault_Sync()
     {
         // Arrange

@@ -13,9 +13,11 @@ public class Startup
         // 注入日志
         service.AddLogging(x => x.AddXunitOutput());
 
-        var pgsqlConn = "Host=localhost;Username=postgres;Password=123456;Database=test;port=5432";
-        pgsqlConn = "host=172.16.2.2;port=5432;database=zyp_test;username=postgres;password=765@#sy666;Persist Security Info=true;";
-        service.AddScoped<IDbConnection>(_ => new NpgsqlConnection(pgsqlConn));
+        var connection = Environment.GetEnvironmentVariable(PostgresFactAttribute.ConnectionVariable);
+        if (!string.IsNullOrWhiteSpace(connection))
+        {
+            service.AddScoped<IDbConnection>(_ => new NpgsqlConnection(connection));
+        }
         service.AddDapper();
     }
 

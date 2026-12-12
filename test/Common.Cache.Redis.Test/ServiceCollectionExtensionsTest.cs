@@ -1,4 +1,6 @@
 using Azrng.Cache.Core;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Common.Cache.Redis.Test
@@ -11,11 +13,11 @@ namespace Common.Cache.Redis.Test
             var services = new ServiceCollection();
             services.AddLogging();
 
-            services.AddRedisCacheStore(config =>
-            {
-                config.ConnectionString = "localhost:6379,DefaultDatabase=0";
-                config.KeyPrefix = "test";
-            });
+            services.AddRedisCacheStore();
+            services.AddSingleton(sp => new RedisManage(
+                NullLogger<RedisManage>.Instance, sp.GetRequiredService<IOptions<RedisCacheOptions>>(),
+                new FakeRedisConnectionFactory(() =>
+                    new FakeRedisConnection(new FakeRedisDatabase(), new FakeRedisSubscriber()))));
 
             using var serviceProvider = services.BuildServiceProvider();
             var cacheProvider = serviceProvider.GetRequiredService<ICacheProvider>();

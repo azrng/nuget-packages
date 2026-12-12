@@ -56,8 +56,7 @@ namespace Common.Cache.Redis
 
         private void OnConnectionFailed(object? sender, ConnectionFailedEventArgs e)
         {
-            _logger.LogWarning(e.Exception,
-                "Redis连接失败 endpoint:{EndPoint} failureType:{FailureType} connectionType:{ConnectionType}",
+            _logger.LogWarning("Redis连接失败 endpoint:{EndPoint} failureType:{FailureType} connectionType:{ConnectionType}",
                 e.EndPoint, e.FailureType, e.ConnectionType);
         }
 
@@ -75,8 +74,7 @@ namespace Common.Cache.Redis
 
         private void OnInternalError(object? sender, InternalErrorEventArgs e)
         {
-            _logger.LogError(e.Exception,
-                "Redis内部错误 endpoint:{EndPoint} origin:{Origin}",
+            _logger.LogError("Redis内部错误 endpoint:{EndPoint} origin:{Origin}",
                 e.EndPoint, e.Origin);
         }
     }

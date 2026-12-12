@@ -5,12 +5,10 @@ namespace Common.Cache.Redis
     /// <summary>异常扩展</summary>
     internal static class ExceptionExtension
     {
-        /// <summary>获取异常详细信息包含堆栈行数</summary>
-        /// <param name="ex"></param>
-        /// <returns></returns>
-        internal static string GetExceptionAndStack(this Exception ex)
+        /// <summary>只记录异常类型，避免异常消息和内部异常泄露凭据或业务数据。</summary>
+        internal static string GetErrorType(this Exception ex)
         {
-            return $"message：{ex.Message} stackTrace：{ex.StackTrace} innerException：{ex.InnerException}";
+            return ex.GetBaseException().GetType().Name;
         }
     }
 }

@@ -145,8 +145,8 @@ namespace Common.Cache.Redis
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "订阅者处理消息失败，频道：{Channel}，订阅者ID：{SubscriberId}",
-                        channel.ToString(), subscriber.Id);
+                    logger.LogError("订阅者处理消息失败，频道：{Channel}，订阅者ID：{SubscriberId}，异常类型：{ErrorType}",
+                        channel.ToString(), subscriber.Id, ex.GetErrorType());
                 }
             }
         }

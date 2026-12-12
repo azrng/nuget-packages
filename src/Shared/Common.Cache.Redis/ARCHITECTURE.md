@@ -180,15 +180,15 @@ public async Task<T> GetOrCreateAsync<T>(string key, Func<Task<T>> getData, Time
     var database = await _redisManage.GetDatabaseAsync();
     var rawValue = await database.StringGetAsync(redisKey);
 
-    if (rawValue.HasValue)
-        return GetObject<T>(rawValue);
+    if (!rawValue.IsNull && TryReadCacheValue(rawValue, out T? cached))
+        return cached;
 
     // 缓存未命中，从数据源获取
     value = await getData();
 
     // 根据配置决定是否缓存
     if (ShouldCacheValue(value))
-        await database.StringSetAsync(redisKey, GetJsonStr(value), expiry);
+        await database.StringSetAsync(redisKey, JsonConvert.SerializeObject(value), expiry);
 
     return value;
 }
@@ -217,9 +217,11 @@ private async Task<RedisKey[]> SearchRedisKeys(string prefixMatchStr)
 **优势**:
 - `SCAN` 是增量迭代，不会阻塞 Redis 服务器
 - 每次迭代 1000 条，平衡性能和网络开销
-- 模糊删除统一走 `GetKey`，与普通读写使用相同的 `KeyPrefix` 语义
+- 模糊删除通过 `GetScanPattern` 转义配置前缀，后缀保留通配符语义
 
 ### 4. 发布订阅架构
+
+内部字典键分别带有 `literal:` 和 `pattern:` 前缀。Redis 接收原始频道名或模式。
 
 **文件**: [RedisProvider.cs:464-827](RedisProvider.cs#L464-L827), [ChannelSubscription.cs](ChannelSubscription.cs)
 
@@ -300,7 +302,7 @@ sequenceDiagram
     participant Subscribers
 
     Client->>RedisProvider: PublishAsync<T>(channel, message)
-    RedisProvider->>RedisProvider: GetJsonStr(message) // JSON序列化
+    RedisProvider->>RedisProvider: JsonConvert.SerializeObject(message) // JSON序列化
     RedisProvider->>Redis: subscriber.PublishAsync(channel, jsonMessage)
     Redis-->>RedisProvider: 返回订阅者数量
     Redis-->>Client: 返回订阅者数量
@@ -397,7 +399,7 @@ public static IServiceCollection AddRedisCacheStore(
 flowchart TD
     A[调用 SetAsync] --> B[GetKey 添加前缀]
     B --> C{ShouldCacheValue?}
-    C -->|true| D[GetJsonStr 序列化]
+    C -->|true| D[原文或 JSON 编码]
     C -->|false| E[返回 false]
     D --> F[StringSetAsync 写入 Redis]
     F --> G[返回 true]
@@ -409,8 +411,8 @@ flowchart TD
 flowchart TD
     A[调用 GetAsync] --> B[GetKey 添加前缀]
     B --> C[StringGetAsync 读取 Redis]
-    C --> D{HasValue?}
-    D -->|true| E[GetObject 反序列化]
+    C --> D{值存在?}
+    D -->|true| E[TryReadCacheValue 解码]
     D -->|false| F[返回 default]
     E --> G[返回结果]
 ```
@@ -422,7 +424,7 @@ flowchart TD
     A[调用 GetOrCreateAsync] --> B[GetKey 添加前缀]
     B --> C[StringGetAsync 尝试读取缓存]
     C --> D{缓存命中?}
-    D -->|是| E[GetObject 反序列化]
+    D -->|是| E[TryReadCacheValue 解码]
     D -->|否| F[执行 getData 获取数据]
     F --> G{ShouldCacheValue?}
     G -->|是| H[序列化并写入缓存]
@@ -443,14 +445,13 @@ flowchart TD
 
 2. **操作异常处理**
    - 所有 Redis 操作都有 try-catch
-   - 异常记录到日志（包含堆栈信息）
-   - 重新抛出异常，不再返回默认值掩盖 Redis 故障
+   - 仅记录异常类型，不记录异常原文、连接字符串或缓存内容
+   - 普通读写按 `FailThrowException` 决定抛出或降级，计数失败始终抛出
 
 3. **序列化异常**
    - JSON 序列化/反序列化失败记录日志
    - 反序列化失败时视为缓存未命中：`GetAsync<T>` 返回 `default`，`GetOrCreateAsync<T>` 继续执行数据工厂
-   - 序列化失败时直接抛出异常
-   - 日志包含数据预览（前 200 字符）
+   - 缓存字符串按原文读取，兼容旧版 JSON 字符串。发布订阅独立使用 JSON 编解码。
 
 ## 性能优化
 

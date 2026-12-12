@@ -28,26 +28,7 @@ namespace Common.Cache.Redis
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        public async Task<string?> GetAsync(string key)
-        {
-            EnsureKey(key);
-
-            try
-            {
-                var database = await _redisManage.GetDatabaseAsync();
-                var redisValue = await database.StringGetAsync(GetKey(key));
-                return redisValue.HasValue ? redisValue.ToString() : null;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "redis缓存读取失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
-                if (_redisConfig.FailThrowException)
-                {
-                    throw;
-                }
-                return null;
-            }
-        }
+        public Task<string?> GetAsync(string key) => GetAsync<string>(key);
 
         public async Task<T?> GetAsync<T>(string key)
         {
@@ -57,11 +38,11 @@ namespace Common.Cache.Redis
             {
                 var database = await _redisManage.GetDatabaseAsync();
                 var redisValue = await database.StringGetAsync(GetKey(key));
-                return redisValue.HasValue && TryGetObject(redisValue, out T? value) ? value : default;
+                return !redisValue.IsNull && TryReadCacheValue(redisValue, out T? value) ? value : default;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存读取失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存读取失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -102,14 +83,14 @@ namespace Common.Cache.Redis
                 database = await _redisManage.GetDatabaseAsync();
                 var rawValue = await database.StringGetAsync(redisKey);
 
-                if (rawValue.HasValue && TryGetObject(rawValue, out T? cachedValue))
+                if (!rawValue.IsNull && TryReadCacheValue(rawValue, out T? cachedValue))
                 {
                     return cachedValue!;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存GetOrCreate失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存GetOrCreate失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -124,7 +105,7 @@ namespace Common.Cache.Redis
             {
                 if (ShouldCacheValue(value))
                 {
-                    await database.StringSetAsync(redisKey, GetJsonStr(value), expiry);
+                    await database.StringSetAsync(redisKey, JsonConvert.SerializeObject(value), expiry);
                 }
                 else
                 {
@@ -133,7 +114,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存GetOrCreate写入失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存GetOrCreate写入失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -154,11 +135,11 @@ namespace Common.Cache.Redis
                     return false;
                 }
 
-                return await (await _redisManage.GetDatabaseAsync()).StringSetAsync(GetKey(key), value, expiry);
+                return await (await _redisManage.GetDatabaseAsync()).StringSetAsync(GetKey(key), EncodeString(value), expiry);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存写入失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存写入失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -178,11 +159,11 @@ namespace Common.Cache.Redis
                     return false;
                 }
 
-                return await (await _redisManage.GetDatabaseAsync()).StringSetAsync(GetKey(key), GetJsonStr(value), expiry);
+                return await (await _redisManage.GetDatabaseAsync()).StringSetAsync(GetKey(key), JsonConvert.SerializeObject(value), expiry);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存写入失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存写入失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -201,7 +182,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存删除失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存删除失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -238,7 +219,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存批量删除失败 message:{Message}", ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存批量删除失败 异常类型:{ErrorType}", ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -253,7 +234,7 @@ namespace Common.Cache.Redis
 
             try
             {
-                var matchedKeys = await SearchRedisKeys(GetKey(prefixMatchStr));
+                var matchedKeys = await SearchRedisKeys(GetScanPattern(prefixMatchStr));
                 if (matchedKeys.Length == 0)
                 {
                     return true;
@@ -264,7 +245,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "根据前缀匹配符批量删除Key异常，前缀匹配符:{PrefixMatchStr}", prefixMatchStr);
+                _logger.LogError("根据前缀匹配符批量删除Key异常，异常类型：{ErrorType}", ex.GetType().Name);
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -283,7 +264,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存过期时间设置失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存过期时间设置失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -302,7 +283,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "redis缓存存在性检查失败 key:{Key} message:{Message}", key, ex.GetExceptionAndStack());
+                _logger.LogError("redis缓存存在性检查失败 key:{Key} 异常类型:{ErrorType}", key, ex.GetErrorType());
                 if (_redisConfig.FailThrowException)
                 {
                     throw;
@@ -323,14 +304,14 @@ namespace Common.Cache.Redis
             catch (Exception ex)
             {
                 // 计数错误不可降级：返回假值会破坏限流、序号等依赖计数正确性的场景，故不受 FailThrowException 影响，始终抛出。
-                _logger.LogError(ex, "redis自增失败 key:{Key} value:{Value} message:{Message}", key, value, ex.GetExceptionAndStack());
+                _logger.LogError("redis自增失败 key:{Key} value:{Value} 异常类型:{ErrorType}", key, value, ex.GetErrorType());
                 throw;
             }
         }
 
         public Task<long> DecrementAsync(string key, long value = 1)
         {
-            return IncrementAsync(key, -value);
+            return IncrementAsync(key, checked(-value));
         }
 
         private async Task<RedisKey[]> SearchRedisKeys(string prefixMatchStr)
@@ -351,8 +332,8 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "SCAN命令执行异常，前缀匹配符:{PrefixMatchStr} message:{Message}",
-                    prefixMatchStr, ex.GetExceptionAndStack());
+                _logger.LogError("SCAN命令执行异常，前缀匹配符:{PrefixMatchStr} 异常类型:{ErrorType}",
+                    prefixMatchStr, ex.GetErrorType());
                 throw;
             }
         }
@@ -373,6 +354,58 @@ namespace Common.Cache.Redis
             return key.StartsWith(fullPrefix, StringComparison.Ordinal) ? key : fullPrefix + key;
         }
 
+        private string GetScanPattern(string pattern)
+        {
+            if (string.IsNullOrWhiteSpace(_redisConfig.KeyPrefix))
+            {
+                return pattern;
+            }
+
+            // 仅调用方提供的匹配部分允许通配符，配置前缀始终按字面匹配。
+            var prefix = _redisConfig.KeyPrefix + ":";
+            var suffix = GetKey(pattern)[prefix.Length..];
+            return prefix.Replace("\\", "\\\\").Replace("*", "\\*").Replace("?", "\\?")
+                         .Replace("[", "\\[").Replace("]", "\\]") + suffix;
+        }
+
+        private static bool IsQuoted(string text) =>
+            text.Length >= 2 && text[0] == '"' && text[^1] == '"';
+
+        private static string EncodeString(string text)
+        {
+            // 非泛型重载保留原文。两端带引号时再编码一次，避免与泛型写入的 JSON 字符串混淆。
+            return IsQuoted(text) ? JsonConvert.SerializeObject(text) : text;
+        }
+
+        private static string DecodeString(string text)
+        {
+            if (!IsQuoted(text))
+            {
+                return text;
+            }
+
+            try
+            {
+                return JsonConvert.DeserializeObject<string>(text) ?? text;
+            }
+            catch (JsonException)
+            {
+                // 旧版非泛型写入允许任意原文，包括不是合法 JSON 的带引号文本。
+                return text;
+            }
+        }
+
+        private bool TryReadCacheValue<T>(RedisValue raw, out T? value)
+        {
+            if (typeof(T) == typeof(string))
+            {
+                value = (T)(object)DecodeString(raw.ToString());
+                return true;
+            }
+
+            return TryGetObject(raw, out value);
+        }
+
         private bool TryGetObject<T>(string? str, out T? value)
         {
             if (string.IsNullOrWhiteSpace(str))
@@ -388,25 +421,10 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                var preview = str.Length > 200 ? str[..200] : str;
-                _logger.LogError(ex,
-                    "JSON反序列化失败，目标类型：{TypeName}，数据长度：{DataLength}，数据内容：{DataPreview}...",
-                    typeof(T).Name, str.Length, preview);
+                _logger.LogError("JSON反序列化失败，目标类型：{TypeName}，数据长度：{DataLength}，异常类型：{ErrorType}",
+                    typeof(T).Name, str.Length, ex.GetType().Name);
                 value = default;
                 return false;
-            }
-        }
-
-        private string GetJsonStr<T>(T value)
-        {
-            try
-            {
-                return JsonConvert.SerializeObject(value);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "JSON序列化失败：{Value}", value);
-                throw;
             }
         }
 
@@ -493,7 +511,7 @@ namespace Common.Cache.Redis
 
             try
             {
-                var jsonMessage = GetJsonStr(message);
+                var jsonMessage = JsonConvert.SerializeObject(message);
                 if (string.IsNullOrWhiteSpace(jsonMessage))
                 {
                     _logger.LogWarning("发布消息失败，消息序列化为空，频道：{Channel}", channel);
@@ -506,7 +524,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "发布消息失败，频道：{Channel}，消息：{Message}", channel, ex.GetExceptionAndStack());
+                _logger.LogError("发布消息失败，频道：{Channel}，异常类型：{ErrorType}", channel, ex.GetErrorType());
                 throw;
             }
         }
@@ -520,7 +538,7 @@ namespace Common.Cache.Redis
             }
 
             return SubscribeCoreAsync<T>(
-                subscriptionKey: channel,
+                subscriptionKey: GetLiteralSubscriptionKey(channel),
                 redisChannel: RedisChannel.Literal(channel),
                 handler: (actualChannel, message) => handler(message),
                 cancellationToken: cancellationToken);
@@ -529,13 +547,13 @@ namespace Common.Cache.Redis
         public Task UnsubscribeAsync(string channel, Guid subscriptionId)
         {
             EnsureKey(channel, nameof(channel));
-            return RemoveSubscriberAsync(channel, RedisChannel.Literal(channel), subscriptionId, throwOnError: true);
+            return RemoveSubscriberAsync(GetLiteralSubscriptionKey(channel), RedisChannel.Literal(channel), subscriptionId, throwOnError: true);
         }
 
         public Task UnsubscribeAllAsync(string channel)
         {
             EnsureKey(channel, nameof(channel));
-            return UnsubscribeAllCoreAsync(channel, RedisChannel.Literal(channel), throwOnError: true);
+            return UnsubscribeAllCoreAsync(GetLiteralSubscriptionKey(channel), RedisChannel.Literal(channel), throwOnError: true);
         }
 
         public Task<Guid> SubscribePatternAsync<T>(string pattern,
@@ -623,7 +641,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "订阅频道失败，频道：{Channel}，消息：{Message}", subscriptionKey, ex.GetExceptionAndStack());
+                _logger.LogError("订阅频道失败，频道：{Channel}，异常类型：{ErrorType}", subscriptionKey, ex.GetErrorType());
                 throw;
             }
         }
@@ -720,8 +738,8 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "移除订阅者失败，频道：{Channel}，消息：{Message}",
-                    subscriptionKey, ex.GetExceptionAndStack());
+                _logger.LogError("移除订阅者失败，频道：{Channel}，异常类型：{ErrorType}",
+                    subscriptionKey, ex.GetErrorType());
 
                 if (throwOnError)
                 {
@@ -750,8 +768,8 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "取消订阅失败，频道：{Channel}，消息：{Message}",
-                    subscriptionKey, ex.GetExceptionAndStack());
+                _logger.LogError("取消订阅失败，频道：{Channel}，异常类型：{ErrorType}",
+                    subscriptionKey, ex.GetErrorType());
 
                 if (throwOnError)
                 {
@@ -792,6 +810,8 @@ namespace Common.Cache.Redis
         {
             _ = RemoveSubscriberAsync(subscriptionKey, redisChannel, subscriptionId, throwOnError: false);
         }
+
+        private static string GetLiteralSubscriptionKey(string channel) => $"literal:{channel}";
 
         private static string GetPatternSubscriptionKey(string pattern)
         {

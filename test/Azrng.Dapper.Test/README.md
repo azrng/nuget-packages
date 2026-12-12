@@ -14,9 +14,10 @@
 | `ScalarTests` | 标量查询测试 | 3 |
 | `PagedQueryTests` | 分页查询测试 | 2 |
 | `MultipleResultTests` | 多结果集查询测试 | 2 |
-| `TransactionTests` | 事务操作测试 | 6 |
+| `TransactionTests` | 事务与日志测试 | 10 |
+| `ServiceCollectionExtensionsTests` | 重复注册 | 1 |
 
-**总计：23 个测试用例**
+**总计：28 个测试用例**
 
 ## 环境准备
 
@@ -42,11 +43,7 @@ psql -U postgres -d test -f DatabaseSetup.sql
 
 ### 4. 配置数据库连接
 
-修改 [Startup.cs](Startup.cs) 中的数据库连接字符串：
-
-```csharp
-var pgsqlConn = "Host=localhost;Username=postgres;Password=your_password;Database=test;port=5432";
-```
+在测试进程中设置环境变量 `COMMON_DAPPER_TEST_CONNECTION`，值为上述独立测试库的 Npgsql 连接字符串。未设置或留空时，xUnit 跳过 PostgreSQL 集成测试，仍运行不依赖数据库的测试。请勿将凭据写入代码或提交到仓库。
 
 ## 运行测试
 

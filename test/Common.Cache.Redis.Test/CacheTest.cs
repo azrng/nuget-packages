@@ -54,6 +54,29 @@ public class CacheTest
     }
 
     [RedisIntegrationFact]
+    public async Task RemoveMatchKey_EscapesOnlyConfiguredPrefix()
+    {
+        var prefix = Guid.NewGuid().ToString("N");
+        var options = Microsoft.Extensions.Options.Options.Create(new RedisCacheOptions
+        {
+            ConnectionString = Environment.GetEnvironmentVariable(RedisIntegrationFactAttribute.ConnectionStringEnvName)
+                ?? throw new InvalidOperationException(),
+            KeyPrefix = prefix + "*"
+        });
+        await using var manager = new RedisManage(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RedisManage>.Instance, options);
+        var provider = new RedisProvider(options, manager,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RedisProvider>.Instance);
+        var db = await manager.GetDatabaseAsync();
+        var otherKey = prefix + "2:item:1";
+        await db.StringSetAsync(otherKey, "other", TimeSpan.FromMinutes(1));
+        await provider.SetAsync("item:1", "mine", TimeSpan.FromMinutes(1));
+        Assert.True(await provider.RemoveMatchKeyAsync("item:*"));
+        Assert.False(await provider.ExistAsync("item:1"));
+        Assert.True(await db.KeyExistsAsync(otherKey));
+    }
+
+    [RedisIntegrationFact]
     public async Task Get_Int()
     {
         var key = Guid.NewGuid().ToString("N");

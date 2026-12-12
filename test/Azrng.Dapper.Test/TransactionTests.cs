@@ -1,4 +1,6 @@
 using Azrng.Dapper.Repository;
+using System.Data;
+using Microsoft.Extensions.Logging;
 
 namespace Azrng.Dapper.Test;
 
@@ -9,12 +11,77 @@ public class TransactionTests
 {
     private readonly IDapperRepository _dapperRepository;
 
-    public TransactionTests(IDapperRepository dapperRepository)
+    private readonly IDbConnection _connection;
+
+    public TransactionTests(IDapperRepository dapperRepository, IDbConnection connection)
     {
+        _connection = connection;
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
+    public async Task Logs_ExcludeSqlAndExceptionText()
+    {
+        var logger = new RecordingLogger();
+        var repository = new DapperRepository(_connection, logger);
+        var marker = Guid.NewGuid().ToString("N");
+        Assert.Equal(marker, repository.ExecuteScalar<string>($"SELECT '{marker}'"));
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+            repository.ExecuteAsync($"SELECT '{marker}'::integer"));
+
+        Assert.Contains(logger.Lines, line => line.Contains("ExecuteScalar"));
+        Assert.Contains(logger.Lines, line => line.Contains("PostgresException"));
+        Assert.DoesNotContain(logger.Lines, line => line.Contains(marker));
+    }
+
+    [PostgresFact]
+    public async Task Transaction_RestoresInitialConnectionState()
+    {
+        Assert.Equal(ConnectionState.Closed, _connection.State);
+        _dapperRepository.ExecuteInTransaction(_ => { });
+        Assert.Equal(ConnectionState.Closed, _connection.State);
+        await _dapperRepository.ExecuteInTransactionAsync(_ => Task.FromResult(42));
+        Assert.Equal(ConnectionState.Closed, _connection.State);
+
+        _connection.Open();
+        await _dapperRepository.ExecuteInTransactionAsync(_ => Task.CompletedTask);
+        Assert.Equal(ConnectionState.Open, _connection.State);
+        _dapperRepository.ExecuteInTransaction(_ => 42);
+        Assert.Equal(ConnectionState.Open, _connection.State);
+    }
+
+    [PostgresFact]
+    public async Task Transaction_CancellationDuringFailure_PreservesOriginalError()
+    {
+        using var source = new CancellationTokenSource();
+        var failure = new InvalidOperationException("业务失败");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _dapperRepository.ExecuteInTransactionAsync(transaction =>
+            {
+                source.Cancel();
+                return Task.FromException(failure);
+            }, cancellationToken: source.Token));
+
+        Assert.Same(failure, error);
+        Assert.Equal(ConnectionState.Closed, _connection.State);
+    }
+
+    [PostgresFact]
+    public void Transaction_RollbackFailure_PreservesOriginalError()
+    {
+        var failure = new InvalidOperationException("业务失败");
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            _dapperRepository.ExecuteInTransaction(transaction =>
+            {
+                // 事务已经结束，再次回滚会失败。
+                transaction.Rollback();
+                throw failure;
+            }));
+        Assert.Same(failure, error);
+        Assert.Equal(ConnectionState.Closed, _connection.State);
+    }
+
+    [PostgresFact]
     public async Task TestExecuteInTransactionAsync_Commit()
     {
         // Arrange
@@ -56,7 +123,7 @@ public class TransactionTests
         await _dapperRepository.ExecuteAsync(@"UPDATE example.""user"" SET deleted = true WHERE account = @Account", new { Account = account });
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestExecuteInTransactionAsync_WithResult()
     {
         // Arrange & Act
@@ -70,7 +137,7 @@ public class TransactionTests
         Assert.True(count >= 0);
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestExecuteInTransactionAsync_RollbackOnError()
     {
         // Arrange
@@ -123,7 +190,7 @@ public class TransactionTests
         Assert.Equal(0, count);
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestExecuteInTransaction_Sync()
     {
         // Arrange
@@ -165,7 +232,7 @@ public class TransactionTests
         _dapperRepository.Execute(@"UPDATE example.""user"" SET deleted = true WHERE account = @Account", new { Account = account });
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestExecuteInTransaction_WithResult_Sync()
     {
         // Arrange & Act
@@ -179,7 +246,7 @@ public class TransactionTests
         Assert.True(count >= 0);
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestExecuteInTransaction_WithIsolationLevel()
     {
         // Arrange
@@ -219,5 +286,18 @@ public class TransactionTests
 
         // Cleanup
         _dapperRepository.Execute(@"UPDATE example.""user"" SET deleted = true WHERE account = @Account", new { Account = account });
+    }
+
+    private sealed class RecordingLogger : ILogger<DapperRepository>
+    {
+        public List<string> Lines { get; } = new();
+        IDisposable? ILogger.BeginScope<TState>(TState state) => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                                Func<TState, Exception?, string> formatter)
+        {
+            Lines.Add(formatter(state, exception) + exception);
+        }
     }
 }

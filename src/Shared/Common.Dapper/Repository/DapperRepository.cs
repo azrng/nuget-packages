@@ -6,6 +6,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -44,7 +45,7 @@ namespace Azrng.Dapper.Repository
                                  CommandType? commandType = null)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType);
-            return ExecuteWithLogging(sql,
+            return ExecuteWithLogging(
                 () => _dbConnection.Query<T>(command)?.ToList(),
                 result => result?.Count ?? 0);
         }
@@ -57,7 +58,7 @@ namespace Azrng.Dapper.Repository
                                                    CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql,
+            return await ExecuteWithLoggingAsync(
                 async () => (await _dbConnection.QueryAsync<T>(command))?.ToList(),
                 result => result?.Count ?? 0);
         }
@@ -69,7 +70,7 @@ namespace Azrng.Dapper.Repository
                                          CommandType? commandType = null)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType);
-            return ExecuteWithLogging(sql,
+            return ExecuteWithLogging(
                 () => _dbConnection.QueryFirstOrDefault<T>(command),
                 result => result != null ? 1 : 0);
         }
@@ -82,7 +83,7 @@ namespace Azrng.Dapper.Repository
                                                            CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql,
+            return await ExecuteWithLoggingAsync(
                 async () => await _dbConnection.QueryFirstOrDefaultAsync<T>(command),
                 result => result != null ? 1 : 0);
         }
@@ -95,7 +96,7 @@ namespace Azrng.Dapper.Repository
                                                                                                 CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql, async () =>
+            return await ExecuteWithLoggingAsync(async () =>
             {
                 using var result = await _dbConnection.QueryMultipleAsync(command);
                 var set1 = (await result.ReadAsync<T1>()).ToList();
@@ -113,7 +114,7 @@ namespace Azrng.Dapper.Repository
             CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql, async () =>
+            return await ExecuteWithLoggingAsync(async () =>
             {
                 using var result = await _dbConnection.QueryMultipleAsync(command);
                 var set1 = (await result.ReadAsync<T1>()).ToList();
@@ -131,7 +132,7 @@ namespace Azrng.Dapper.Repository
                                                                               CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql, async () =>
+            return await ExecuteWithLoggingAsync(async () =>
             {
                 var resultList = new List<T>();
                 using var multi = await _dbConnection.QueryMultipleAsync(command);
@@ -156,7 +157,7 @@ namespace Azrng.Dapper.Repository
                            CommandType? commandType = null)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType);
-            return ExecuteWithLogging(sql,
+            return ExecuteWithLogging(
                 () => _dbConnection.Execute(command),
                 result => result);
         }
@@ -169,7 +170,7 @@ namespace Azrng.Dapper.Repository
                                             CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql,
+            return await ExecuteWithLoggingAsync(
                 async () => await _dbConnection.ExecuteAsync(command),
                 result => result);
         }
@@ -182,7 +183,7 @@ namespace Azrng.Dapper.Repository
         {
             ArgumentNullException.ThrowIfNull(param);
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType);
-            return ExecuteWithLogging(sql,
+            return ExecuteWithLogging(
                 () => _dbConnection.Execute(command),
                 result => result);
         }
@@ -196,7 +197,7 @@ namespace Azrng.Dapper.Repository
         {
             ArgumentNullException.ThrowIfNull(param);
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql,
+            return await ExecuteWithLoggingAsync(
                 async () => await _dbConnection.ExecuteAsync(command),
                 result => result);
         }
@@ -208,7 +209,7 @@ namespace Azrng.Dapper.Repository
                                   CommandType? commandType = null)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType);
-            return ExecuteWithLogging(sql,
+            return ExecuteWithLogging(
                 () => _dbConnection.ExecuteScalar<T>(command),
                 result => result != null ? 1 : 0);
         }
@@ -221,7 +222,7 @@ namespace Azrng.Dapper.Repository
                                                    CancellationToken cancellationToken = default)
         {
             var command = CreateCommandDefinition(sql, param, transaction, commandTimeout, commandType, cancellationToken);
-            return await ExecuteWithLoggingAsync(sql,
+            return await ExecuteWithLoggingAsync(
                 async () => await _dbConnection.ExecuteScalarAsync<T>(command),
                 result => result != null ? 1 : 0);
         }
@@ -234,8 +235,7 @@ namespace Azrng.Dapper.Repository
                                                               CommandType? commandType = null,
                                                               CancellationToken cancellationToken = default)
         {
-            var logSql = $"{dataSql}; {countSql}";
-            return await ExecuteWithLoggingAsync(logSql, async () =>
+            return await ExecuteWithLoggingAsync(async () =>
             {
                 var dataCommand = CreateCommandDefinition(dataSql,
                     param,
@@ -265,42 +265,46 @@ namespace Azrng.Dapper.Repository
                                          IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
         {
             ArgumentNullException.ThrowIfNull(action);
-            ExecuteWithLogging("ExecuteInTransaction", () =>
+            ExecuteInTransaction(transaction =>
             {
-                EnsureConnectionOpen();
-                using var transaction = _dbConnection.BeginTransaction(isolationLevel);
-                try
-                {
-                    action(transaction);
-                    transaction.Commit();
-                    return 0;
-                }
-                catch
-                {
-                    transaction.Rollback();
-                    throw;
-                }
-            });
+                action(transaction);
+                return 0;
+            }, isolationLevel);
         }
 
         public TResult ExecuteInTransaction<TResult>(Func<IDbTransaction, TResult> action,
                                                      IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
         {
             ArgumentNullException.ThrowIfNull(action);
-            return ExecuteWithLogging("ExecuteInTransaction", () =>
+            return ExecuteWithLogging(() =>
             {
-                EnsureConnectionOpen();
-                using var transaction = _dbConnection.BeginTransaction(isolationLevel);
+                var openedHere = _dbConnection.State != ConnectionState.Open;
+                if (openedHere)
+                {
+                    _dbConnection.Open();
+                }
+
                 try
                 {
-                    var result = action(transaction);
-                    transaction.Commit();
-                    return result;
+                    using var transaction = _dbConnection.BeginTransaction(isolationLevel);
+                    try
+                    {
+                        var result = action(transaction);
+                        transaction.Commit();
+                        return result;
+                    }
+                    catch
+                    {
+                        TryRollback(transaction);
+                        throw;
+                    }
                 }
-                catch
+                finally
                 {
-                    transaction.Rollback();
-                    throw;
+                    if (openedHere)
+                    {
+                        _dbConnection.Close();
+                    }
                 }
             }, result => result != null ? 1 : 0);
         }
@@ -310,23 +314,11 @@ namespace Azrng.Dapper.Repository
                                                     CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(action);
-            await ExecuteWithLoggingAsync("ExecuteInTransactionAsync", async () =>
+            await ExecuteInTransactionAsync(async transaction =>
             {
-                await EnsureConnectionOpenAsync(cancellationToken);
-                using var transaction = await BeginTransactionAsync(isolationLevel, cancellationToken);
-                try
-                {
-                    await action(transaction);
-                    await CommitTransactionAsync(transaction, cancellationToken);
-                }
-                catch
-                {
-                    await RollbackTransactionAsync(transaction, cancellationToken);
-                    throw;
-                }
-
+                await action(transaction);
                 return 0;
-            }, result => result);
+            }, isolationLevel, cancellationToken);
         }
 
         public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<IDbTransaction, Task<TResult>> action,
@@ -334,76 +326,91 @@ namespace Azrng.Dapper.Repository
                                                                       CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(action);
-            return await ExecuteWithLoggingAsync("ExecuteInTransactionAsync", async () =>
+            return await ExecuteWithLoggingAsync(async () =>
             {
-                await EnsureConnectionOpenAsync(cancellationToken);
-                using var transaction = await BeginTransactionAsync(isolationLevel, cancellationToken);
+                var openedHere = _dbConnection.State != ConnectionState.Open;
+                if (openedHere)
+                {
+                    await OpenConnectionAsync(cancellationToken);
+                }
+
                 try
                 {
-                    var result = await action(transaction);
-                    await CommitTransactionAsync(transaction, cancellationToken);
-                    return result;
+                    using var transaction = await BeginTransactionAsync(isolationLevel, cancellationToken);
+                    try
+                    {
+                        var result = await action(transaction);
+                        await CommitTransactionAsync(transaction, cancellationToken);
+                        return result;
+                    }
+                    catch
+                    {
+                        await TryRollbackAsync(transaction);
+                        throw;
+                    }
                 }
-                catch
+                finally
                 {
-                    await RollbackTransactionAsync(transaction, cancellationToken);
-                    throw;
+                    if (openedHere)
+                    {
+                        await CloseConnectionAsync();
+                    }
                 }
             }, result => result != null ? 1 : 0);
         }
 
-        /// <summary>
-        /// 执行查询并记录日志
-        /// </summary>
-        private TResult ExecuteWithLogging<TResult>(string sql, Func<TResult> executeFunc, Func<TResult, int>? getRowCount = null)
+        private void LogRollbackFailure(Exception error)
         {
-            _logger?.LogInformation("Executing SQL: {CommandText}", sql);
-            var stopwatch = Stopwatch.StartNew();
+            _logger?.LogError("事务回滚失败，异常类型：{ErrorType}", error.GetType().Name);
+        }
 
+        private TResult ExecuteWithLogging<TResult>(Func<TResult> executeFunc,
+                                                     Func<TResult, int>? getRowCount = null,
+                                                     [CallerMemberName] string operation = "")
+        {
+            var stopwatch = Stopwatch.StartNew();
             try
             {
                 var result = executeFunc();
-                var rowCount = getRowCount?.Invoke(result) ?? 0;
-                _logger?.LogInformation("Executed SQL ({ElapsedMs}ms) RowsReturned: {RowsReturned}, CommandText: {CommandText}",
-                    stopwatch.ElapsedMilliseconds, rowCount, sql);
+                LogSuccess(operation, stopwatch, getRowCount?.Invoke(result) ?? 0);
                 return result;
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex,
-                    "Execute SQL failed ({ElapsedMs}ms), CommandText: {CommandText}",
-                    stopwatch.ElapsedMilliseconds,
-                    sql);
+                LogFailure(operation, stopwatch, ex);
                 throw;
             }
         }
 
-        /// <summary>
-        /// 异步执行查询并记录日志
-        /// </summary>
-        private async Task<TResult> ExecuteWithLoggingAsync<TResult>(string sql,
-                                                                     Func<Task<TResult>> executeFunc,
-                                                                     Func<TResult, int>? getRowCount = null)
+        private async Task<TResult> ExecuteWithLoggingAsync<TResult>(Func<Task<TResult>> executeFunc,
+                                                                     Func<TResult, int>? getRowCount = null,
+                                                                     [CallerMemberName] string operation = "")
         {
-            _logger?.LogInformation("Executing SQL: {CommandText}", sql);
             var stopwatch = Stopwatch.StartNew();
-
             try
             {
                 var result = await executeFunc();
-                var rowCount = getRowCount?.Invoke(result) ?? 0;
-                _logger?.LogInformation("Executed SQL ({ElapsedMs}ms) RowsReturned: {RowsReturned}, CommandText: {CommandText}",
-                    stopwatch.ElapsedMilliseconds, rowCount, sql);
+                LogSuccess(operation, stopwatch, getRowCount?.Invoke(result) ?? 0);
                 return result;
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex,
-                    "Execute SQL failed ({ElapsedMs}ms), CommandText: {CommandText}",
-                    stopwatch.ElapsedMilliseconds,
-                    sql);
+                LogFailure(operation, stopwatch, ex);
                 throw;
             }
+        }
+
+        private void LogSuccess(string operation, Stopwatch stopwatch, int rowCount)
+        {
+            _logger?.LogInformation("数据库操作 {Operation} 完成，耗时 {ElapsedMs}ms，行数 {RowCount}",
+                operation, stopwatch.ElapsedMilliseconds, rowCount);
+        }
+
+        private void LogFailure(string operation, Stopwatch stopwatch, Exception error)
+        {
+            // SQL 字面量和驱动异常消息均可能包含敏感数据。
+            _logger?.LogError("数据库操作 {Operation} 失败，耗时 {ElapsedMs}ms，异常类型 {ErrorType}",
+                operation, stopwatch.ElapsedMilliseconds, error.GetType().Name);
         }
 
         private CommandDefinition CreateCommandDefinition(string sql,
@@ -422,21 +429,8 @@ namespace Azrng.Dapper.Repository
                 cancellationToken: cancellationToken);
         }
 
-        private void EnsureConnectionOpen()
+        private async Task OpenConnectionAsync(CancellationToken cancellationToken)
         {
-            if (_dbConnection.State != ConnectionState.Open)
-            {
-                _dbConnection.Open();
-            }
-        }
-
-        private async Task EnsureConnectionOpenAsync(CancellationToken cancellationToken)
-        {
-            if (_dbConnection.State == ConnectionState.Open)
-            {
-                return;
-            }
-
             if (_dbConnection is DbConnection dbConnection)
             {
                 await dbConnection.OpenAsync(cancellationToken);
@@ -444,6 +438,17 @@ namespace Azrng.Dapper.Repository
             }
 
             _dbConnection.Open();
+        }
+
+        private async Task CloseConnectionAsync()
+        {
+            if (_dbConnection is DbConnection connection)
+            {
+                await connection.CloseAsync();
+                return;
+            }
+
+            _dbConnection.Close();
         }
 
         private async Task<IDbTransaction> BeginTransactionAsync(IsolationLevel isolationLevel,
@@ -469,16 +474,35 @@ namespace Azrng.Dapper.Repository
             transaction.Commit();
         }
 
-        private static async Task RollbackTransactionAsync(IDbTransaction transaction,
-                                                           CancellationToken cancellationToken)
+        private void TryRollback(IDbTransaction transaction)
         {
-            if (transaction is DbTransaction dbTransaction)
+            try
             {
-                await dbTransaction.RollbackAsync(cancellationToken);
+                transaction.Rollback();
+            }
+            catch (Exception error)
+            {
+                LogRollbackFailure(error);
+            }
+        }
+
+        private async Task TryRollbackAsync(IDbTransaction transaction)
+        {
+            if (transaction is not DbTransaction dbTransaction)
+            {
+                TryRollback(transaction);
                 return;
             }
 
-            transaction.Rollback();
+            try
+            {
+                // 即使请求已取消，也必须尝试回滚，且不能覆盖业务或提交异常。
+                await dbTransaction.RollbackAsync(CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                LogRollbackFailure(error);
+            }
         }
     }
 }

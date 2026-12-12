@@ -12,7 +12,7 @@
 - 支持多结果集查询
 - 支持批量操作
 - 支持自定义命令超时配置
-- 支持查询时输出 SQL 和执行结果（通过日志）
+- 记录操作名称、耗时和行数。失败时记录异常类型，避免暴露 SQL、参数和驱动异常原文。
 
 ### 安装
 
@@ -25,7 +25,7 @@ Install-Package Common.Dapper
 或通过 .NET CLI:
 
 ```
-dotnet add package Common.Dapper
+dotnet add package Common.Dapper --version 0.2.0
 ```
 
 ### 使用方法
@@ -35,21 +35,18 @@ dotnet add package Common.Dapper
 在 `Program.cs` 或 `Startup.cs` 中注册服务：
 
 ```csharp
-// 基本配置
-builder.Services.AddDapper();
-
-// 自定义配置（设置默认命令超时时间）
+// 只需注册一次，使用默认配置时可直接调用 builder.Services.AddDapper()。
 builder.Services.AddDapper(options =>
 {
     options.DefaultCommandTimeout = 30; // 30秒
 });
 
 // 注入数据库连接（以 PostgreSQL 为例）
-var connectionString = "Host=localhost;Database=mydb;Username=postgres;Password=password";
+var connectionString = builder.Configuration.GetConnectionString("Default");
 builder.Services.AddScoped<System.Data.IDbConnection>(_ => new Npgsql.NpgsqlConnection(connectionString));
 ```
 
-**注意**: 需要根据使用的数据库安装对应的驱动包，例如：
+重复调用保留首次注册的仓储和配置。按数据库选择对应的驱动包。
 - PostgreSQL: `Npgsql`
 - MySQL: `MySqlConnector`
 - SQL Server: `Microsoft.Data.SqlClient`
@@ -126,16 +123,18 @@ public async Task<PagedResult<User>> GetUsersPagedAsync(int pageIndex, int pageS
 
 #### 事务处理
 
+仓储在事务结束时关闭自己打开的连接。调用方已打开的连接仍由调用方管理。业务或提交失败时，即使请求已经取消，仓储仍会尝试回滚。回滚失败会单独记录，调用方收到原始异常。
+
 ```csharp
 // 无返回值的事务
 await _dapperRepository.ExecuteInTransactionAsync(async transaction =>
 {
-    await _dapperRepository.ExecuteAsyncAsync(
+    await _dapperRepository.ExecuteAsync(
         "UPDATE Accounts SET Balance = Balance - 100 WHERE Id = @Id",
         new { Id = fromAccountId },
         transaction
     );
-    await _dapperRepository.ExecuteAsyncAsync(
+    await _dapperRepository.ExecuteAsync(
         "UPDATE Accounts SET Balance = Balance + 100 WHERE Id = @Id",
         new { Id = toAccountId },
         transaction

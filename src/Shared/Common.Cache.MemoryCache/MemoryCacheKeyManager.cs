@@ -9,14 +9,19 @@ namespace Azrng.Cache.MemoryCache
 {
     public sealed class MemoryCacheKeyManager
     {
-        private readonly ConcurrentDictionary<string, byte> _trackedKeys = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, DateTimeOffset?> _trackedKeys = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, KeyLock> _keyLocks = new(StringComparer.Ordinal);
 
-        public void TrackKey(string key)
+        public void TrackKey(string key) => TrackKey(key, null);
+
+        internal DateTimeOffset? GetExpiration(string key) =>
+            _trackedKeys.TryGetValue(key, out var expiration) ? expiration : null;
+
+        internal void TrackKey(string key, DateTimeOffset? expiration)
         {
             if (!string.IsNullOrWhiteSpace(key))
             {
-                _trackedKeys[key] = 0;
+                _trackedKeys[key] = expiration;
             }
         }
 

@@ -15,17 +15,17 @@ public class User
     /// <summary>
     /// 账号
     /// </summary>
-    public string Account { get; set; }
+    public string Account { get; set; } = string.Empty;
 
     /// <summary>
     /// 密码
     /// </summary>
-    public string PassWord { get; set; }
+    public string PassWord { get; set; } = string.Empty;
 
     /// <summary>
     /// 姓名
     /// </summary>
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
 
     /// <summary>
     /// 性别
@@ -45,7 +45,7 @@ public class User
     /// <summary>
     /// 创建人
     /// </summary>
-    public string Creater { get; set; }
+    public string Creater { get; set; } = string.Empty;
 
     /// <summary>
     /// 创建时间
@@ -55,7 +55,7 @@ public class User
     /// <summary>
     /// 修改人
     /// </summary>
-    public string Modifyer { get; set; }
+    public string Modifyer { get; set; } = string.Empty;
 
     /// <summary>
     /// 修改时间

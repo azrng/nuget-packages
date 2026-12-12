@@ -5,14 +5,14 @@ namespace Common.Cache.Redis.Test
 {
     internal sealed class RedisIntegrationFactAttribute : FactAttribute
     {
-        private const string ConnectionStringEnvName = "COMMON_CACHE_REDIS_TEST_CONNECTION";
+        internal const string ConnectionStringEnvName = "COMMON_CACHE_REDIS_TEST_CONNECTION";
 
         public RedisIntegrationFactAttribute()
         {
-            // if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionStringEnvName)))
-            // {
-            //     Skip = $"Set {ConnectionStringEnvName} to run Redis integration tests.";
-            // }
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionStringEnvName)))
+            {
+                Skip = $"请设置 {ConnectionStringEnvName} 指向独立的 Redis 测试实例。";
+            }
         }
     }
 }

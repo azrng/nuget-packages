@@ -24,7 +24,7 @@ Install-Package Common.Cache.Redis
 或通过 .NET CLI:
 
 ```
-dotnet add package Common.Cache.Redis
+dotnet add package Common.Cache.Redis --version 3.1.0
 ```
 
 ## 使用方法
@@ -37,7 +37,7 @@ dotnet add package Common.Cache.Redis
 // 使用推荐的新方法
 services.AddRedisCacheStore(options =>
 {
-    options.ConnectionString = "localhost:6379,password=123456,DefaultDatabase=0";
+    options.ConnectionString = "localhost:6379,DefaultDatabase=0";
     options.KeyPrefix = "myapp";
     options.CacheEmptyCollections = true; // 是否缓存空集合和空字符串数据
     options.InitErrorIntervalSecond = 10; // 连接失败后的快速失败重试间隔（秒）
@@ -47,7 +47,7 @@ services.AddRedisCacheStore(options =>
 // 或使用旧方法（已过时）
 services.AddRedisCacheService(options =>
 {
-    options.ConnectionString = "localhost:6379,password=123456,DefaultDatabase=0";
+    options.ConnectionString = "localhost:6379,DefaultDatabase=0";
     options.KeyPrefix = "myapp";
     options.CacheEmptyCollections = true; // 是否缓存空集合和空字符串数据
     options.InitErrorIntervalSecond = 10; // 连接失败后的快速失败重试间隔（秒）
@@ -97,6 +97,12 @@ public class MyService
 }
 ```
 
+### 字符串兼容性
+
+字符串读写重载可交叉使用，`GetOrCreateAsync<string>` 也能读取普通字符串。空字符串在启用 `CacheEmptyCollections` 时视为命中。非泛型写入保留原文，两端带双引号的文本会再编码一层以保留引号。泛型写入、`GetOrCreateAsync` 和发布订阅仍使用 JSON。
+
+旧版泛型写入的 JSON 字符串与旧版非泛型写入的合法 JSON 字符串原文无法区分。读取时优先解码 JSON。如果旧数据依赖保留最外层双引号，请在升级后重新写入相应键。
+
 ### 批量操作
 
 ```csharp
@@ -108,7 +114,7 @@ await _cacheProvider.RemoveAsync(keysToDelete);
 await _cacheProvider.RemoveMatchKeyAsync("user_*");
 ```
 
-`RemoveMatchKeyAsync` 会自动复用 `KeyPrefix` 配置。  
+`RemoveMatchKeyAsync` 会将 `KeyPrefix` 视为字面量，仅在调用方提供的匹配部分解释通配符。
 例如配置 `KeyPrefix = "myapp"` 时，`RemoveMatchKeyAsync("user_*")` 会匹配 `myapp:user_*`。
 
 > 注意：`RemoveMatchKeyAsync` 基于 `SCAN` + 多 key `DEL` 实现，适用于单机 / 主从部署；Redis Cluster 下多 key 跨 slot 操作会失败，不支持该方法。
@@ -135,6 +141,7 @@ if (await _cacheProvider.IncrementAsync("rate:user1") == 1)
 - key 不存在时从 0 开始累加；已有值不是整数（如普通 JSON 字符串）时抛出异常
 - 新建计数器不设置过期时间（与 Redis `INCR` 语义一致），需要过期请显式调用 `ExpireAsync`
 - **计数错误不可降级**：该方法失败时始终抛出异常，不受 `FailThrowException` 配置影响（返回假计数会破坏限流等场景的正确性）
+- 减量为 `long.MinValue` 时无法取负，抛出 `OverflowException`，计数不变
 - 计数器 key 与其他缓存 key 一样自动应用 `KeyPrefix`
 
 ### 发布订阅功能
@@ -284,7 +291,7 @@ public class NewsService
     }
 
     // 订阅新闻
-    public async Task SubscribeNewsAsync(string category, CancellationToken cancellationToken = default)
+    public async Task<Guid> SubscribeNewsAsync(string category, CancellationToken cancellationToken = default)
     {
         var channel = $"news:{category}";
         var subscriptionId = await _redisProvider.SubscribeAsync<string>(channel, news =>
@@ -298,7 +305,7 @@ public class NewsService
     }
 
     // 订阅所有类别的新闻
-    public async Task SubscribeAllNewsAsync(CancellationToken cancellationToken = default)
+    public async Task<Guid> SubscribeAllNewsAsync(CancellationToken cancellationToken = default)
     {
         var pattern = "news:*";
         var subscriptionId = await _redisProvider.SubscribePatternAsync<string>(pattern, (channel, news) =>
@@ -337,6 +344,8 @@ await newsService.SubscribeAllNewsAsync(cts.Token);
 
 ### 行为说明
 
+- 普通频道和模式订阅分别管理，名称中包含 `pattern:` 的频道不会与模式共享处理器。
+- 日志不输出连接字符串、缓存数据预览、序列化对象或异常原文。请勿在键名和频道名中包含敏感数据。
 - 反序列化失败会记录错误日志并按缓存未命中处理，`GetAsync<T>` 返回 `default`，`GetOrCreateAsync<T>` 会继续执行数据工厂。
 - `RedisManage` 同时实现 `IDisposable` 和 `IAsyncDisposable`。应用宿主释放服务提供者时建议优先使用异步释放路径；同步 `Dispose()` 会等待正在进行的连接任务结束，若底层 Redis 连接握手长时间不返回，调用线程也会同步等待。
 - 底层 `ConnectionMultiplexer` 会记录 `ConnectionFailed`、`ConnectionRestored`、`ErrorMessage`、`InternalError` 事件，便于排查连接抖动；这些事件只用于日志观测，不会触发额外的连接重建。
@@ -390,6 +399,10 @@ public class MyService
 - `user_*` 匹配所有以 "user_" 开头的键
 - `user_?` 匹配类似 "user_a", "user_1" 这样的键
 - `user_[1-9]` 匹配 user_1 到 user_9 的键
+
+## 集成测试
+
+将测试进程的 `COMMON_CACHE_REDIS_TEST_CONNECTION` 设置为独立 Redis 实例的连接字符串。未设置或留空时仅运行单元测试，集成测试自动跳过。
 
 ## 版本更新记录
 

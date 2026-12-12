@@ -149,9 +149,7 @@ namespace Common.Cache.Redis
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex,
-                    "redis建立连接失败 连接字符串：{ConnectionString} message:{Message}",
-                    _redisConfig.ConnectionString, ex.Message);
+                _logger.LogError("Redis 建立连接失败，异常类型：{ErrorType}", ex.GetErrorType());
                 throw CreateUnavailableException(ex);
             }
 

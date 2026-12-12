@@ -14,7 +14,7 @@ public class ScalarTests
         _dapperRepository = dapperRepository;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestExecuteScalarAsync_Long()
     {
         // Arrange
@@ -27,7 +27,7 @@ public class ScalarTests
         Assert.True(count >= 0);
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task TestExecuteScalarAsync_String()
     {
         // Arrange
@@ -40,7 +40,7 @@ public class ScalarTests
         Assert.NotNull(account);
     }
 
-    [Fact]
+    [PostgresFact]
     public void TestExecuteScalar_Sync()
     {
         // Arrange

@@ -161,6 +161,58 @@ namespace Common.Cache.Redis.Test
             Assert.Equal(1, subscriber.UnsubscribedChannels.Count(name => name == channel));
         }
 
+        [Theory]
+        [InlineData("hello")]
+        [InlineData("null")]
+        [InlineData("  ")]
+        [InlineData("")]
+        [InlineData("\"hello\"")]
+        public async Task StringCache_AllOverloadsRoundTrip(string value)
+        {
+            var provider = CreateProvider(out _, out _, new RedisCacheOptions());
+            await provider.SetAsync("raw", value);
+            Assert.Equal(value, await provider.GetAsync<string>("raw"));
+            Assert.Equal(value, await provider.GetOrCreateAsync("raw", () => "miss"));
+            await provider.SetAsync<string>("typed", value);
+            Assert.Equal(value, await provider.GetAsync("typed"));
+            await provider.GetOrCreateAsync("created", () => value);
+            Assert.Equal(value, await provider.GetAsync("created"));
+        }
+
+        [Fact]
+        public async Task StringCache_ReadsLegacyJsonStrings()
+        {
+            var provider = CreateProvider(out var database, out _);
+            await database.StringSetAsync("default:legacy", "\"old\\nvalue\"");
+            Assert.Equal("old\nvalue", await provider.GetAsync<string>("legacy"));
+            await provider.SetAsync<string>("typed", "hello");
+            Assert.Equal("\"hello\"", (await database.StringGetAsync("default:typed")).ToString());
+            await provider.GetOrCreateAsync("created", () => "hello");
+            Assert.Equal("\"hello\"", (await database.StringGetAsync("default:created")).ToString());
+        }
+
+        [Fact]
+        public async Task LiteralAndPatternSubscriptions_AreIndependent()
+        {
+            var provider = CreateProvider(out _, out _);
+            var messages = new List<string>();
+            await provider.SubscribeAsync<string>("pattern:news", value => messages.Add("普通:" + value));
+            await provider.SubscribePatternAsync<string>("news", (_, value) => messages.Add("模式:" + value));
+            await provider.PublishAsync("news", "A");
+            await provider.PublishAsync("pattern:news", "B");
+            await provider.UnsubscribePatternAllAsync("news");
+            await provider.PublishAsync("pattern:news", "C");
+            Assert.Equal(new[] { "模式:A", "普通:B", "普通:C" }, messages);
+        }
+
+        [Fact]
+        public async Task Decrement_MinValue_DoesNotMutateKey()
+        {
+            var provider = CreateProvider(out _, out _);
+            await Assert.ThrowsAsync<OverflowException>(() => provider.DecrementAsync("counter", long.MinValue));
+            Assert.False(await provider.ExistAsync("counter"));
+        }
+
         private static RedisProvider CreateProvider(out FakeRedisDatabase database,
                                                     out FakeRedisSubscriber subscriber,
                                                     RedisCacheOptions? redisConfig = null)
