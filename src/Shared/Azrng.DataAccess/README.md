@@ -6,10 +6,10 @@
 
 ```bash
 # Package Manager
-Install-Package Azrng.DataAccess -Version 1.0.0-beta5
+Install-Package Azrng.DataAccess -Version 1.0.0-beta6
 
 # .NET CLI
-dotnet add package Azrng.DataAccess --version 1.0.0-beta5
+dotnet add package Azrng.DataAccess --version 1.0.0-beta6
 ```
 
 ## 快速开始
@@ -169,44 +169,16 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 
 > 注意：直接传入明文连接字符串的构造方式（`new MySqlDbHelper(connectionString)`）仍然保留用于兼容，但运行时会持有完整连接字符串。推荐使用 `DataSourceConfig` 构造方式。
 
-## 版本历史
+## 当前版本
 
-### 1.0.0-beta5
+### 1.0.0-beta6
 
-- 合并 `Azrng.Database.DynamicSqlBuilder` 为 `Azrng.DataAccess` 内置动态 SQL 构建模块
-- 保留 `Azrng.Database.DynamicSqlBuilder` 命名空间和 `DynamicSqlBuilderHelper` 等核心 API，降低迁移成本
-- 补充动态 SQL 构建模块的 README 使用示例、迁移说明和方言支持边界
-- 当前动态 SQL 构建模块仅声明支持并验证 PostgreSQL 方言，其他数据库方言保留扩展点但暂未承诺可用
+- 修复动态 SQL 嵌套条件、首项 `OR` 和带表名前缀或引号的字段参数绑定问题。
+- 修复大页码分页溢出，减少查询结果的重复复制。
+- 连接串解析失败且无法确定带引号的凭据边界时，整体脱敏。
+- 动态分页的页码和每页条数必须为正数。标量比较只接受一个有效值，多值匹配请使用 `In` 或 `NotIn`。
 
-### 1.0.0-beta4
-
-- 新增 `DataSourceConnectionStringBuilder`，统一 6 种数据库的连接字符串构建逻辑
-- 新增 `MaskConnectionString` 脱敏方法，支持日志安全输出
-- 新增 `GetMaskedConnectionString()` 扩展方法与 `DbHelperBase.MaskedConnectionString` 属性
-- 修正 `PostgresSql` 构建器 `PersistSecurityInfo` 为 `false`（增强安全性）
-
-### 1.0.0-beta3
-
-- 新增数据库名列表查询接口 `GetDatabaseNameListAsync`
-- 新增表时间戳查询接口 `GetTableTimestampAsync`
-- 补充 MySQL、SQL Server、PostgreSQL、Oracle 的数据库列表元数据查询支持
-- 补充 MySQL、SQL Server 的表创建时间和修改时间查询支持
-
-### 1.0.0-beta2
-
-- 添加MySQL视图和函数操作
-
-### 1.0.0-beta1
-
--  支持 6 种主流数据库（MySQL、SQL Server、PostgreSQL、SQLite、ClickHouse、Oracle）
--  工厂模式创建数据库桥接
--  分页查询功能
--  参数化查询（防 SQL 注入）
--  异步操作
--  事务支持
--  连接池管理（MySQL/PostgreSQL）
--  基于 Dapper ORM
--  支持 .NET 8.0/9.0/10.0
+[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.DataAccess/CHANGELOG.md)
 
 ## License
 
