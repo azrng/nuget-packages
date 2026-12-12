@@ -8,430 +8,288 @@ using Polly.Retry;
 namespace Azrng.EventBus.RabbitMQ;
 
 /// <summary>
-/// RabbitMQ 事件总线实现
+/// RabbitMQ 事件总线，由宿主管理连接及消费生命周期。
 /// </summary>
 public sealed class RabbitMQEventBus : EventBusBase, IEventBus, IDisposable, IHostedService
 {
     private readonly ResiliencePipeline _pipeline;
     private readonly IServiceProvider _serviceProvider;
-    private readonly RabbitmqEventBusOptions _rabbitmqEventBus;
-
-    // 消费端：后台消费循环持有，停机时受 _stoppingCts 控制退出
-    private IModel? _consumerChannel;
-    private IConnection? _rabbitMqConnection;
-
-    // 发布端：复用单个 channel（channel 非线程安全，所有发布经 _publishLock 串行化）
-    private IModel? _publisherChannel;
-    private readonly object _publishLock = new();
-
-    // 停机信号：停止消费循环、发布重试与后台重连
+    private readonly RabbitmqEventBusOptions _options;
     private readonly CancellationTokenSource _stoppingCts = new();
-    private readonly TaskCompletionSource _consumerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationToken _stopping;
+    private volatile TaskCompletionSource<RabbitMQPublisher> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task? _loop;
+    private int _disposed;
 
-
-    public RabbitMQEventBus(
-        IServiceProvider serviceProvider,
-        IOptions<RabbitmqEventBusOptions> options,
-        IOptions<EventBusSubscriptionInfo> subscriptionOptions)
+    /// <summary>使用宿主服务、连接选项与订阅信息初始化事件总线。</summary>
+    public RabbitMQEventBus(IServiceProvider serviceProvider, IOptions<RabbitmqEventBusOptions> options,
+                            IOptions<EventBusSubscriptionInfo> subscriptionOptions)
         : base(serviceProvider.GetRequiredService<ILogger<RabbitMQEventBus>>(), subscriptionOptions)
     {
         _serviceProvider = serviceProvider;
-        _rabbitmqEventBus = options.Value;
-        _pipeline = CreateResiliencePipeline(_rabbitmqEventBus.RetryCount);
+        _options = options.Value;
+        _stopping = _stoppingCts.Token;
+        _pipeline = CreateResiliencePipeline(_options.RetryCount);
     }
 
     /// <summary>
-    /// 发布事件到 RabbitMQ
+    /// 等待本地拓扑就绪后发布事件，收到代理确认且未退回时完成。超时或断线重试可能产生重复投递。
     /// </summary>
     /// <param name="event">要发布的事件</param>
     /// <param name="cancellationToken">取消令牌</param>
-    public Task PublishAsync(IntegrationEvent @event, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">消息未路由到任何队列。</exception>
+    /// <exception cref="TimeoutException">等待就绪或确认超时。</exception>
+    public async Task PublishAsync(IntegrationEvent @event, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(@event);
+        cancellationToken.ThrowIfCancellationRequested();
+        _stopping.ThrowIfCancellationRequested();
         var routingKey = @event.GetType().Name;
-
-        if (Logger.IsEnabled(LogLevel.Trace))
-        {
-            Logger.LogTrace("Publishing RabbitMQ event: {EventId} ({EventName})", @event.Id, routingKey);
-        }
-
         var body = SerializeMessageToUtf8Bytes(@event);
-
-        // channel 创建、Exchange 声明与 BasicPublish 一起进重试管道：
-        // 连接闪断时 CreateModel / ExchangeDeclare / BasicPublish 抛出的异常都需要重试
-        return _pipeline.ExecuteAsync(ct =>
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping);
+        linked.CancelAfter(TimeSpan.FromMinutes(1));
+        try
         {
-            // 复用发布 channel，避免每次发布新建导致 channel 泄漏
-            var channel = GetOrCreatePublisherChannel();
-
-            var properties = channel.CreateBasicProperties();
-            properties.DeliveryMode = 2; // 持久化
-            properties.MessageId = @event.Id.ToString();
-
-            channel.BasicPublish(
-                exchange: _rabbitmqEventBus.ExchangeName,
-                routingKey: routingKey,
-                mandatory: true,
-                basicProperties: properties,
-                body: body);
-
-            // BasicReturn 事件回调携带原始 deliveryTag 与 ReplyText，足够定位被退回的消息
-
-            return ValueTask.CompletedTask;
-        }, cancellationToken).AsTask();
-    }
-
-    /// <summary>
-    /// 获取或创建发布专用 channel；连接未建立时抛 BrokerUnreachableException，由重试管道按退避重试
-    /// （消费端后台循环负责持续建连，这里不做第二次阻塞等待）
-    /// </summary>
-    private IModel GetOrCreatePublisherChannel()
-    {
-        lock (_publishLock)
+            await _pipeline.ExecuteAsync(async ct =>
+            {
+                var publisher = await _ready.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                await publisher.PublishAsync(routingKey, @event.Id, body, ct).ConfigureAwait(false);
+            }, linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && !_stopping.IsCancellationRequested)
         {
-            if (_publisherChannel is { IsOpen: true })
-            {
-                return _publisherChannel;
-            }
-
-            _publisherChannel?.Dispose();
-            _publisherChannel = null;
-
-            var connection = _rabbitMqConnection;
-            if (connection is not { IsOpen: true })
-            {
-                // 消费端后台循环正在指数退避重连，这里抛可重试异常交给 Polly 管道
-                throw new BrokerUnreachableException(new InvalidOperationException("RabbitMQ connection is not open"));
-            }
-
-            _publisherChannel = connection.CreateModel();
-            _publisherChannel.ExchangeDeclare(exchange: _rabbitmqEventBus.ExchangeName, type: "direct");
-
-            // mandatory: true 的消息在无队列绑定时会被 broker 退回；
-            // 不处理 BasicReturn 消息会被静默丢弃且发布方误以为成功
-            _publisherChannel.BasicReturn += (_, ea) =>
-            {
-                Logger.LogWarning(
-                    "RabbitMQ message returned (no queue bound): Exchange={Exchange} RoutingKey={RoutingKey} ReplyCode={ReplyCode} ReplyText={ReplyText}",
-                    ea.Exchange, ea.RoutingKey, ea.ReplyCode, ea.ReplyText);
-            };
-
-            return _publisherChannel;
+            throw new TimeoutException($"RabbitMQ 发布事件 {routingKey} 超过一分钟", ex);
         }
     }
 
-
-    public void Dispose()
-    {
-        _stoppingCts.Cancel();
-        _stoppingCts.Dispose();
-        _publisherChannel?.Dispose();
-        _consumerChannel?.Dispose();
-    }
-
-    /// <summary>
-    /// 后台任务接收消息
-    /// </summary>
+    /// <summary>在后台建立连接，允许代理晚于应用启动。</summary>
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Messaging is async so we don't need to wait for it to complete. On top of this
-        // the APIs are blocking, so we need to run this on a background thread.
-        _ = Task.Factory.StartNew(() => RunConsumerLoop(cancellationToken),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
-
+        cancellationToken.ThrowIfCancellationRequested();
+        _loop ??= Task.Run(RunConsumerLoopAsync);
         return Task.CompletedTask;
     }
 
+    /// <summary>取消处理器与发布重试，等待连接释放，遵守宿主停机期限。</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _stoppingCts.Cancel();
-
-        try
+        if (!_stopping.IsCancellationRequested)
         {
-            // 等待消费循环退出，避免停机时正在处理的消息被硬终止
-            await _consumerStarted.Task.ConfigureAwait(false);
+            _stoppingCts.Cancel();
         }
-        catch (OperationCanceledException)
+
+        if (_loop != null)
         {
-            // 后台任务尚未启动即停机，无需处理
+            await _loop.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// 消费主循环：broker 暂不可用（应用先于 broker 启动、网络闪断）时指数退避重试，
-    /// 直到连接成功或收到停机信号；避免只尝试一次导致消费端永久失效
-    /// </summary>
-    private void RunConsumerLoop(CancellationToken startupToken)
+    /// <summary>终止后台服务。容器可能通过多个服务注册释放同一实例。</summary>
+    public void Dispose()
     {
-        var attempt = 0;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(startupToken, _stoppingCts.Token);
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _stoppingCts.Cancel();
+            _stoppingCts.Dispose();
+        }
+    }
 
-        while (!linked.IsCancellationRequested)
+    private async Task RunConsumerLoopAsync()
+    {
+        var factory = _serviceProvider.GetRequiredService<IConnectionFactory>();
+        var attempt = 0;
+        while (!_stopping.IsCancellationRequested)
         {
             try
             {
-                if (Logger.IsEnabled(LogLevel.Information) && attempt > 0)
+                using var connection = factory.CreateConnection();
+                using var channel = connection.CreateModel();
+                var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                connection.ConnectionShutdown += (_, _) => shutdown.TrySetResult();
+                channel.ModelShutdown += (_, _) => shutdown.TrySetResult();
+                channel.CallbackException += (_, args) =>
                 {
-                    Logger.LogInformation("Retrying RabbitMQ connection (attempt {Attempt})", attempt + 1);
+                    Logger.LogWarning(args.Exception, "RabbitMQ 消费通道异常，准备重连");
+                    shutdown.TrySetResult();
+                };
+
+                channel.ExchangeDeclare(_options.ExchangeName, ExchangeType.Direct, durable: true);
+                if (SubscriptionInfo.EventTypes.Count > 0)
+                {
+                    StartConsuming(channel, shutdown);
                 }
 
-                // 每轮重连通过工厂新建连接（容器缓存的 IConnection 单例可能是断线旧实例）
-                var oldConnection = _rabbitMqConnection;
-                oldConnection?.Dispose();
-                _rabbitMqConnection = _serviceProvider.GetRequiredService<IConnectionFactory>().CreateConnection();
-                if (!_rabbitMqConnection.IsOpen)
-                {
-                    throw new InvalidOperationException("RabbitMQ connection is not open");
-                }
-
-                if (Logger.IsEnabled(LogLevel.Trace))
-                {
-                    Logger.LogTrace("Creating RabbitMQ consumer channel");
-                }
-
-                StartConsuming(_rabbitMqConnection);
-
-                // 连接建立并开始消费后保持阻塞，直到连接被外部关闭（broker 重启、网络断开）
-                // 或收到停机信号；ConnectionShutdown 事件负责唤醒
-                var shutdownTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _rabbitMqConnection.ConnectionShutdown += OnShutdown;
-
+                // 绑定完成前不允许发布，避免首次启动时向尚未就绪的队列发送消息。
+                await using var publisher = new RabbitMQPublisher(connection, _options.ExchangeName);
+                _ready.TrySetResult(publisher);
+                attempt = 0;
                 try
                 {
-                    linked.Token.Register(() => shutdownTcs.TrySetResult());
-                    shutdownTcs.Task.Wait(linked.Token);
+                    await shutdown.Task.WaitAsync(_stopping).ConfigureAwait(false);
                 }
                 finally
                 {
-                    _rabbitMqConnection.ConnectionShutdown -= OnShutdown;
-                }
-
-                if (linked.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                // 连接被关闭但未停机 → 断线重连
-                attempt = 0;
-
-                void OnShutdown(object? sender, ShutdownEventArgs e)
-                {
-                    shutdownTcs.TrySetResult();
+                    _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 }
             }
-            catch (OperationCanceledException) when (linked.IsCancellationRequested)
+            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
             {
+                break;
+            }
+            catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode is 403 or 406)
+            {
+                // 权限不足或声明与现有资源冲突，原样重试无法恢复。
+                Logger.LogCritical(ex, "RabbitMQ 拓扑声明失败，请检查权限和交换机、队列参数");
+                _ready.TrySetException(ex);
                 break;
             }
             catch (Exception ex)
             {
-                attempt++;
-                var delay = TimeSpan.FromSeconds(Math.Min(Math.Pow(2, Math.Min(attempt, 6)), 60));
-                if (Logger.IsEnabled(LogLevel.Error))
-                {
-                    Logger.LogError(ex, "RabbitMQ connection failed, retrying in {Delay}s (attempt {Attempt})",
-                        delay.TotalSeconds, attempt);
-                }
+                Logger.LogError(ex, "RabbitMQ 建立连接或声明拓扑失败");
+            }
 
-                try
-                {
-                    Task.Delay(delay, linked.Token).Wait(linked.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
+            if (_stopping.IsCancellationRequested)
+            {
+                break;
+            }
+
+            var delay = TimeSpan.FromSeconds(Math.Min(1 << Math.Min(attempt++, 6), 60));
+            Logger.LogWarning("RabbitMQ 连接、通道或消费者已中断，{Delay} 秒后重连", delay.TotalSeconds);
+            try
+            {
+                await Task.Delay(delay, _stopping).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+            {
+                break;
             }
         }
-
-        _consumerChannel?.Dispose();
-        _consumerChannel = null;
-        _consumerStarted.TrySetResult();
     }
 
-    /// <summary>
-    /// 建立消费 channel、声明队列（含死信交换机）并绑定全部事件类型
-    /// </summary>
-    private void StartConsuming(IConnection connection)
+    private void StartConsuming(IModel channel, TaskCompletionSource shutdown)
     {
-        _consumerChannel = connection.CreateModel();
-
-        _consumerChannel.CallbackException += (_, ea) =>
-        {
-            Logger.LogWarning(ea.Exception, "Error with RabbitMQ consumer channel");
-        };
-
-        _consumerChannel.ExchangeDeclare(exchange: _rabbitmqEventBus.ExchangeName, type: "direct");
-
-        // 消费失败的消息进入死信交换机，由死信队列留存，而不是随 ACK 一起被丢弃
-        _consumerChannel.ExchangeDeclare(exchange: _rabbitmqEventBus.DeadLetterExchangeName, type: "fanout");
-        _consumerChannel.QueueDeclare(
-            queue: _rabbitmqEventBus.DeadLetterQueueName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: null);
-        _consumerChannel.QueueBind(
-            queue: _rabbitmqEventBus.DeadLetterQueueName,
-            exchange: _rabbitmqEventBus.DeadLetterExchangeName,
-            routingKey: string.Empty);
-
-        _consumerChannel.QueueDeclare(
-            queue: _rabbitmqEventBus.SubscriptionClientName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
+        channel.ExchangeDeclare(_options.DeadLetterExchangeName, ExchangeType.Fanout, durable: true);
+        channel.QueueDeclare(_options.DeadLetterQueueName, durable: true, exclusive: false, autoDelete: false);
+        channel.QueueBind(_options.DeadLetterQueueName, _options.DeadLetterExchangeName, string.Empty);
+        channel.QueueDeclare(_options.SubscriptionClientName, durable: true, exclusive: false, autoDelete: false,
             arguments: new Dictionary<string, object>
             {
-                // x-dead-letter-exchange：消费端 nack(requeue:false) 的消息转入死信交换机
-                ["x-dead-letter-exchange"] = _rabbitmqEventBus.DeadLetterExchangeName
+                ["x-dead-letter-exchange"] = _options.DeadLetterExchangeName
             });
 
-        if (Logger.IsEnabled(LogLevel.Trace))
+        foreach (var eventName in SubscriptionInfo.EventTypes.Keys)
         {
-            Logger.LogTrace("Starting RabbitMQ basic consume");
+            channel.QueueBind(_options.SubscriptionClientName, _options.ExchangeName, eventName);
         }
 
-        // ConnectionFactory 开启 DispatchConsumersAsync 时必须使用异步消费者，否则收不到消息
-        var consumer = new AsyncEventingBasicConsumer(_consumerChannel);
-        consumer.Received += OnMessageReceived;
-        _consumerChannel.BasicConsume(
-            queue: _rabbitmqEventBus.SubscriptionClientName,
-            autoAck: false,
-            consumer: consumer);
-
-        foreach (var (eventName, _) in SubscriptionInfo.EventTypes)
+        channel.BasicQos(0, _options.PrefetchCount, global: false);
+        var consumer = new AsyncEventingBasicConsumer(channel);
+        consumer.ConsumerCancelled += (_, _) =>
         {
-            _consumerChannel.QueueBind(
-                queue: _rabbitmqEventBus.SubscriptionClientName,
-                exchange: _rabbitmqEventBus.ExchangeName,
-                routingKey: eventName);
-        }
+            shutdown.TrySetResult();
+            return Task.CompletedTask;
+        };
+        consumer.Received += (_, args) => OnMessageReceivedAsync(channel, args);
+        channel.BasicConsume(_options.SubscriptionClientName, autoAck: false, consumer);
     }
 
-    private async Task OnMessageReceived(object? sender, BasicDeliverEventArgs eventArgs)
+    private async Task OnMessageReceivedAsync(IModel channel, BasicDeliverEventArgs args)
     {
-        var eventName = eventArgs.RoutingKey;
-        var message = Encoding.UTF8.GetString(eventArgs.Body.Span);
-        var channel = (sender as AsyncEventingBasicConsumer)?.Model ?? _consumerChannel;
-        if (channel is null)
+        if (_stopping.IsCancellationRequested)
         {
             return;
         }
 
+        bool success;
         try
         {
-            // 全部处理器成功才 ack；任一失败走 catch nack 进死信队列
-            if (await ProcessEventAsync(eventName, message, _stoppingCts.Token).ConfigureAwait(false))
-            {
-                channel.BasicAck(eventArgs.DeliveryTag, multiple: false);
-            }
-            else
-            {
-                // 无法解析事件类型 / 无注册处理器：消息无法在本地处理，留痕进死信队列
-                Logger.LogWarning("Nacking message \"{EventName}\" (deliveryTag {DeliveryTag}) to dead letter queue",
-                    eventName, eventArgs.DeliveryTag);
-                channel.BasicNack(eventArgs.DeliveryTag, multiple: false, requeue: false);
-            }
+            success = await ProcessEventAsync(args.RoutingKey, args.Body).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+        {
+            // 保留未确认状态，关闭通道后由代理重新投递。
+            return;
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error processing message \"{EventName}\" (deliveryTag {DeliveryTag}), routing to dead letter queue",
-                eventName, eventArgs.DeliveryTag);
+            Logger.LogError(ex, "RabbitMQ 事件 {EventName} 处理失败", args.RoutingKey);
+            success = false;
+        }
 
-            // 处理失败不再无条件 ACK 丢弃消息，而是 nack(requeue:false) 送入死信交换机；
-            // 毒消息（反序列化失败等）反复 requeue 会造成消费死循环，因此不重回原队列
-            try
-            {
-                channel.BasicNack(eventArgs.DeliveryTag, multiple: false, requeue: false);
-            }
-            catch (ObjectDisposedException)
-            {
-                // 停机时 channel 已关闭，消息由 broker 重新投递
-            }
+        // 确认操作本身失败时不能再发第二个 nack，由通道关闭触发重投。
+        if (!channel.IsOpen || _stopping.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (success)
+        {
+            channel.BasicAck(args.DeliveryTag, multiple: false);
+        }
+        else
+        {
+            Logger.LogWarning("RabbitMQ 事件 {EventName} 处理失败，转入死信队列", args.RoutingKey);
+            channel.BasicNack(args.DeliveryTag, multiple: false, requeue: false);
         }
     }
 
-    /// <summary>
-    /// 处理接收到的事件；返回是否成功（失败由调用方决定 ack/nack）
-    /// </summary>
-    private async Task<bool> ProcessEventAsync(string eventName, string message, CancellationToken cancellationToken)
+    private async Task<bool> ProcessEventAsync(string eventName, ReadOnlyMemory<byte> body)
     {
-        if (Logger.IsEnabled(LogLevel.Trace))
-        {
-            Logger.LogTrace("Processing RabbitMQ event: {EventName}", eventName);
-        }
-
-        await using var scope = _serviceProvider.CreateAsyncScope();
-
         if (!SubscriptionInfo.EventTypes.TryGetValue(eventName, out var eventType))
         {
-            // 未知事件类型：无法处理，nack 进死信队列留痕（比静默丢弃可观测）
-            Logger.LogWarning("Unable to resolve event type for event name {EventName}", eventName);
+            Logger.LogWarning("未找到事件类型 {EventName}", eventName);
             return false;
         }
 
-        // 反序列化失败（毒消息）通过抛出 JsonException 交给调用方 nack 进死信队列
-        var integrationEvent = DeserializeMessage(message, eventType)
-                               ?? throw new JsonException($"Failed to deserialize event {eventName}");
+        var message = DeserializeMessage(body.Span, eventType)
+                      ?? throw new JsonException($"无法反序列化事件 {eventName}");
+        await using var scope = _serviceProvider.CreateAsyncScope();
+        var handlers = scope.ServiceProvider.GetKeyedServices<IIntegrationEventHandler>(eventType);
+        var handled = false;
+        var success = true;
 
-        // 获取所有事件处理器并执行
-        var handlers = scope.ServiceProvider.GetKeyedServices<IIntegrationEventHandler>(eventType).ToList();
-
-        if (handlers.Count == 0)
+        // 同一消息的处理器可能共享 DbContext 等作用域服务，串行执行并保留单个处理器的失败隔离。
+        foreach (var handler in handlers)
         {
-            Logger.LogWarning("No handlers registered for event {EventName}", eventName);
-            return false;
-        }
-
-        var failures = 0;
-
-        // 并行执行所有事件处理器：单个处理器失败不阻断其他处理器，但计入失败
-        await Task.WhenAll(handlers.Select(async handler =>
-        {
+            _stopping.ThrowIfCancellationRequested();
+            handled = true;
             try
             {
-                await handler.Handle(integrationEvent, cancellationToken).ConfigureAwait(false);
+                await handler.Handle(message, _stopping).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                Interlocked.Increment(ref failures);
-                Logger.LogError(ex, "Error processing event {EventName} with handler {HandlerType}",
-                    eventName, handler.GetType().Name);
+                success = false;
+                Logger.LogError(ex, "事件 {EventName} 的处理器 {HandlerType} 执行失败", eventName, handler.GetType().Name);
             }
-        })).ConfigureAwait(false);
+        }
 
-        // 任一处理器失败即视为整体失败：消息进死信队列等待人工或重试消费
-        return failures == 0;
+        return handled && success;
     }
 
-    /// <summary>
-    /// 创建重试管道
-    /// </summary>
     private static ResiliencePipeline CreateResiliencePipeline(int retryCount)
     {
-        // See https://pollydocs.org/strategies/retry.html
-        var retryOptions = new RetryStrategyOptions
+        if (retryCount == 0)
+        {
+            return ResiliencePipeline.Empty;
+        }
+
+        return new ResiliencePipelineBuilder().AddRetry(new RetryStrategyOptions
         {
             ShouldHandle = new PredicateBuilder()
                 .Handle<BrokerUnreachableException>()
                 .Handle<SocketException>()
-                // 连接闪断后 channel 上的操作抛出这两类异常，同样需要重试
-                .Handle<AlreadyClosedException>()
-                .Handle<OperationInterruptedException>(),
+                .Handle<IOException>()
+                .Handle<TimeoutException>()
+                .Handle<OperationInterruptedException>(ex => ex.ShutdownReason?.ReplyCode is not (403 or 406)),
             MaxRetryAttempts = retryCount,
-            DelayGenerator = (context) => ValueTask.FromResult(GenerateDelay(context.AttemptNumber))
-        };
-
-        return new ResiliencePipelineBuilder()
-            .AddRetry(retryOptions)
-            .Build();
-
-        static TimeSpan? GenerateDelay(int attempt)
-        {
-            return TimeSpan.FromSeconds(Math.Pow(2, attempt));
-        }
+            Delay = TimeSpan.FromSeconds(1),
+            BackoffType = DelayBackoffType.Exponential,
+            MaxDelay = TimeSpan.FromSeconds(10)
+        }).Build();
     }
 }

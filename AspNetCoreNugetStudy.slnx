@@ -57,6 +57,7 @@
   <Folder Name="/src/Shared/NewEventBus/">
     <Project Path="src/Shared/NewEventBus/Azrng.EventBus.Core/Azrng.EventBus.Core.csproj" />
     <Project Path="src/Shared/NewEventBus/Azrng.EventBus.InMemory/Azrng.EventBus.InMemory.csproj" />
+    <Project Path="src/Shared/NewEventBus/Azrng.EventBus.RabbitMQ/Azrng.EventBus.RabbitMQ.csproj" />
   </Folder>
   <Folder Name="/Test/">
     <Project Path="test/APIStudy.Test/APIStudy.Test.csproj" />
@@ -67,6 +68,7 @@
     <Project Path="test/Azrng.Core.NewtonsoftJson.Test/Azrng.Core.NewtonsoftJson.Test.csproj" />
     <Project Path="test/Azrng.EventBus.Core.Test/Azrng.EventBus.Core.Test.csproj" />
     <Project Path="test/Azrng.EventBus.InMemory.Test/Azrng.EventBus.InMemory.Test.csproj" />
+    <Project Path="test/Azrng.EventBus.RabbitMQ.Test/Azrng.EventBus.RabbitMQ.Test.csproj" />
     <Project Path="test/Azrng.SettingConfig.BasicAuthorization.Test/Azrng.SettingConfig.BasicAuthorization.Test.csproj" />
     <Project Path="test/Common.Core.Test/Common.Core.Test.csproj" />
     <Project Path="test/Common.HttpClients.Next.Test/Common.HttpClients.Next.Test.csproj" />

@@ -31,14 +31,19 @@ public class RabbitmqEventBusOptions
     public int Port { get; set; } = 5672;
 
     /// <summary>
-    /// 订阅客户端名字（消费队列名）。每个服务必须唯一：多个服务共用同名队列会互相抢消息
+    /// 消费队列名。订阅事件时必填，不同服务使用不同名称，纯发布方可省略。
     /// </summary>
     public string SubscriptionClientName { get; set; } = string.Empty;
 
     /// <summary>
-    /// 发布重试次数
+    /// 发布遇到临时故障后的重试次数，默认 10 次，0 表示不重试。未路由时不重试。
     /// </summary>
     public int RetryCount { get; set; } = 10;
+
+    /// <summary>
+    /// 每个消费者允许的未确认消息数，默认 1，必须大于 0。
+    /// </summary>
+    public ushort PrefetchCount { get; set; } = 1;
 
     /// <summary>
     /// 交换机名称（事件发布到该交换机）
@@ -46,12 +51,24 @@ public class RabbitmqEventBusOptions
     public string ExchangeName { get; set; } = "direct_exchange";
 
     /// <summary>
-    /// 死信交换机名称（消费失败的消息转入该交换机，避免随 ACK 丢失）
+    /// 死信交换机名称，默认使用消费队列名加 .dlx。
     /// </summary>
-    public string DeadLetterExchangeName { get; set; } = "eventbus_dlx";
+    public string DeadLetterExchangeName
+    {
+        get => _deadLetterExchangeName ?? $"{SubscriptionClientName}.dlx";
+        set => _deadLetterExchangeName = value;
+    }
+
+    private string? _deadLetterExchangeName;
 
     /// <summary>
-    /// 死信队列名称（留存消费失败的消息，供人工排查或重试消费）
+    /// 死信队列名称，默认使用消费队列名加 .dlq。
     /// </summary>
-    public string DeadLetterQueueName { get; set; } = "eventbus_dlx_queue";
+    public string DeadLetterQueueName
+    {
+        get => _deadLetterQueueName ?? $"{SubscriptionClientName}.dlq";
+        set => _deadLetterQueueName = value;
+    }
+
+    private string? _deadLetterQueueName;
 }

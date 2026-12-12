@@ -149,6 +149,7 @@
   <Folder Name="/Test/EventBus/">
     <Project Path="test/Azrng.EventBus.Core.Test/Azrng.EventBus.Core.Test.csproj" />
     <Project Path="test/Azrng.EventBus.InMemory.Test/Azrng.EventBus.InMemory.Test.csproj" />
+    <Project Path="test/Azrng.EventBus.RabbitMQ.Test/Azrng.EventBus.RabbitMQ.Test.csproj" />
   </Folder>
   <Folder Name="/Test/FileStore/">
     <Project Path="test\Common.MinioStore.Test\Common.MinioStore.Test.csproj" />
