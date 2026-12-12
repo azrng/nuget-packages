@@ -2,24 +2,23 @@ namespace Common.Windows.Core.Test;
 
 public class WindowsInfoTest
 {
-    [Fact]
-    public void PowerStatus_DecodesUnknownAndMissingBattery()
+    [Theory]
+    [InlineData(0, 1, 100, false, true, false, 100)]
+    [InlineData(1, 8, 42, true, true, true, 42)]
+    [InlineData(1, 9, 95, true, true, true, 95)]
+    [InlineData(0, 4, 0, false, true, false, 0)]
+    [InlineData(1, 128, 0, true, false, null, null)]
+    [InlineData(1, 128, 100, true, false, null, null)]
+    [InlineData(255, 255, 101, null, null, null, null)]
+    [InlineData(255, 255, 255, null, null, null, null)]
+    public void PowerStatus_HandlesCombinedFlagsAndPercentageLimits(byte ac, byte flags, byte percent,
+        bool? onAc, bool? hasBattery, bool? charging, int? expectedPercent)
     {
-        var unknown = SystemInfoHelper.DecodePowerStatus(255, 255, 255);
-        Assert.Null(unknown.IsOnAcPower);
-        Assert.Null(unknown.IsCharging);
-        Assert.Null(unknown.HasBattery);
-        Assert.Null(unknown.BatteryPercent);
-
-        var none = SystemInfoHelper.DecodePowerStatus(1, 128, 0);
-        Assert.True(none.IsOnAcPower);
-        Assert.False(none.HasBattery);
-        Assert.Null(none.BatteryPercent);
-
-        var charging = SystemInfoHelper.DecodePowerStatus(1, 8, 42);
-        Assert.True(charging.HasBattery);
-        Assert.True(charging.IsCharging);
-        Assert.Equal(42, charging.BatteryPercent);
+        var status = SystemInfoHelper.DecodePowerStatus(ac, flags, percent);
+        Assert.Equal(onAc, status.IsOnAcPower);
+        Assert.Equal(hasBattery, status.HasBattery);
+        Assert.Equal(charging, status.IsCharging);
+        Assert.Equal(expectedPercent, status.BatteryPercent);
     }
 
     [Fact]
@@ -30,7 +29,19 @@ public class WindowsInfoTest
         Assert.True(memory.AvailableBytes <= memory.TotalBytes);
         var uptime = SystemInfoHelper.GetUptime();
         Assert.InRange(Math.Abs((uptime - TimeSpan.FromMilliseconds(Environment.TickCount64)).TotalSeconds), 0, 2);
-        Assert.Equal(TimeSpan.Zero, SystemInfoHelper.GetBootTime().Offset);
+    }
+
+    [Fact]
+    public void BootTime_UsesUtcAndSubtractsSystemUptime()
+    {
+        var before = DateTimeOffset.UtcNow;
+        var minUptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+        var boot = SystemInfoHelper.GetBootTime();
+        var maxUptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+        var after = DateTimeOffset.UtcNow;
+
+        Assert.Equal(TimeSpan.Zero, boot.Offset);
+        Assert.InRange(boot, before - maxUptime, after - minUptime);
     }
 
     [Fact]

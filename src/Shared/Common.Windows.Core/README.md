@@ -270,7 +270,22 @@ var specificWindows = WindowEnumerator.FindAll(w =>
 
 ## 本地测试
 
-默认测试不锁定键盘鼠标。需要验证本机 WMI 查询和默认指纹时，在运行测试的进程中设置 `COMMON_WINDOWS_CORE_TEST_WMI=1`，未设置时跳过依赖 WMI 的用例。
+在 Windows 上从仓库根目录运行测试。测试工程覆盖 .NET 6 至 10，需要安装对应运行时。只验证单个框架时，可在命令末尾加 `-f net8.0-windows`。
+
+```powershell
+dotnet test test/Common.Windows.Core.Test/Common.Windows.Core.Test.csproj -c Release -p:GeneratePackageOnBuild=false
+```
+
+默认测试通过本机回环地址验证 Ping 和 TCP，使用临时窗口验证标题和可见性。键鼠测试模拟原生调用的返回值，不会锁定输入设备。
+
+如需核对本机数据，在运行测试前按需设置以下开关。未设为 `1` 的组会跳过。
+
+```powershell
+# 通过 WMI 核对硬件、磁盘、系统快照和设备指纹
+$env:COMMON_WINDOWS_CORE_TEST_WMI = '1'
+# 只读核对当前用户和本机的卸载项、网卡、IPv4 地址和网关
+$env:COMMON_WINDOWS_CORE_TEST_LOCAL = '1'
+```
 
 ## 当前版本
 

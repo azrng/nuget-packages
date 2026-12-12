@@ -1,5 +1,8 @@
+using Common.Windows.Core.Internal;
 using System.Management;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 
 namespace Common.Windows.Core.Test;
 
@@ -42,6 +45,8 @@ public class HardwareInfoTest
     public void HardwareSnapshot_UsesTheSameFieldsAsIndividualQueries()
     {
         var snapshot = HardwareInfo.GetHardwareInfo();
+        Assert.True(snapshot.HostName == Dns.GetHostName());
+        AssertFirstValue("Win32_BIOS", "SerialNumber", snapshot.BiosSerial);
         AssertFirstValue("Win32_BaseBoard", "SerialNumber", snapshot.MotherboardSerial);
         AssertFirstValue("Win32_ComputerSystemProduct", "UUID", snapshot.SystemUuid);
         AssertFirstValue("Win32_Processor", "Name", snapshot.CpuName);
@@ -53,11 +58,71 @@ public class HardwareInfoTest
     }
 
     [WmiFact]
+    public void FingerprintV2_PublicOverloadsUseTheSelectedHardwareFields()
+    {
+        var uuid = HardwareInfo.GetSystemUuid();
+        var board = HardwareInfo.GetMotherboardSerial();
+        var bios = HardwareInfo.GetBiosSerial();
+        var macs = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(item => item.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+            .Select(item => item.GetPhysicalAddress().ToString()).ToArray();
+
+        Verify(Array.Empty<string>(), () => HardwareInfo.GenerateFingerprintV2());
+        Verify(Array.Empty<string>(), () => HardwareInfo.GenerateFingerprintV2(new FingerprintOptions()));
+        Verify(macs, () => HardwareInfo.GenerateFingerprintV2(new FingerprintOptions { IncludeMacAddress = true }));
+
+        void Verify(string[] addresses, Func<string> generate)
+        {
+            string expected;
+            try
+            {
+                expected = FingerprintV2.FromHardware(uuid, board, bios, addresses);
+            }
+            catch (InvalidOperationException)
+            {
+                // 虚拟机可能没有有效的固件标识，公开入口也必须拒绝签发固定指纹。
+                Assert.Throws<InvalidOperationException>(() => generate());
+                return;
+            }
+
+            Assert.True(string.Equals(expected, generate(), StringComparison.Ordinal));
+        }
+    }
+
+    [WmiFact]
+    public void Disks_MatchPhysicalDiskIndexesModelsAndByteSizes()
+    {
+        using var searcher = new ManagementObjectSearcher("SELECT Index, Model, Size FROM Win32_DiskDrive");
+        using var items = searcher.Get();
+        var expected = new SortedDictionary<uint, (string Model, ulong? Size)>();
+        foreach (ManagementBaseObject item in items)
+        {
+            using (item)
+            {
+                var index = Convert.ToUInt32(item["Index"]);
+                var size = item["Size"];
+                expected.Add(index, (item["Model"]?.ToString() ?? string.Empty, size == null ? null : Convert.ToUInt64(size)));
+            }
+        }
+
+        var actual = HardwareInfo.GetDiskInfos();
+        Assert.Equal(expected.Keys, actual.Select(d => d.Index));
+        foreach (var disk in actual)
+        {
+            Assert.Equal(expected[disk.Index].Size, disk.SizeBytes);
+            Assert.True(string.Equals(expected[disk.Index].Model, disk.Model, StringComparison.Ordinal));
+        }
+    }
+
+    [WmiFact]
     public void SystemSnapshot_ReportsRuntimeAndWindowsState()
     {
+        var before = DateTimeOffset.UtcNow;
         var snapshot = SystemInfoHelper.GetSystemInfo();
+        Assert.InRange(snapshot.BootTime + snapshot.Uptime, before, DateTimeOffset.UtcNow);
         Assert.False(string.IsNullOrWhiteSpace(snapshot.OperatingSystem.Name));
         Assert.Equal(Environment.OSVersion.Version, snapshot.OperatingSystem.Version);
+        Assert.Equal(RuntimeInformation.OSArchitecture, snapshot.OperatingSystem.Architecture);
         Assert.Equal(TimeSpan.Zero, snapshot.BootTime.Offset);
         Assert.Equal(SystemInfoHelper.IsRemoteSession(), snapshot.IsRemoteSession);
         Assert.NotNull(snapshot.PowerStatus);

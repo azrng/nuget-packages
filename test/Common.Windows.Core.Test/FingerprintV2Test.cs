@@ -36,6 +36,35 @@ public class FingerprintV2Test
     }
 
     [Fact]
+    public void Hardware_FixedVectorsPreserveIssuedFingerprints()
+    {
+        // 独立按大端字节长度和 UTF-8 计算，锁定已签发授权所用的字段顺序和编码。
+        const string uuid = "{12345678-9ABC-DEF0-1234-56789ABCDEF0}";
+        var withoutMac = FingerprintV2.FromHardware(uuid, "  Board-01 ", "bios 02", Array.Empty<string>());
+        var withMac = FingerprintV2.FromHardware(uuid, "BOARD-01", "BIOS 02",
+            new[] { "aa:11:22:33:44:55", "00-11-22-33-44-55", "AA1122334455" });
+
+        Assert.Equal("v2:843f8fbd2483f998fc3bf71049ac9b12fc0ffe9efe78602abb072cde57c37f4e", withoutMac);
+        Assert.Equal("v2:5d3325fa2da7c38a11734880f8964065cac7b2602ebd7832e4ce11131e4db4ef", withMac);
+    }
+
+    [Fact]
+    public void Hardware_InvalidMacCannotBeTheOnlyIdentifier()
+    {
+        var invalid = new[] { "", "00-00-00-00-00-00", "FF:FF:FF:FF:FF:FF", "112233", "GG1122334455" };
+        Assert.Throws<InvalidOperationException>(() => FingerprintV2.FromHardware("", "", "", invalid));
+        Assert.Equal(FingerprintV2.FromHardware("", "board", "", Array.Empty<string>()),
+            FingerprintV2.FromHardware("", "board", "", invalid));
+    }
+
+    [Fact]
+    public void PublicOverloads_RejectMissingOptionsAndNullElements()
+    {
+        Assert.Throws<ArgumentNullException>(() => HardwareInfo.GenerateFingerprintV2(options: null));
+        Assert.Throws<ArgumentException>(() => HardwareInfo.GenerateFingerprintV2("设备", null, "产品"));
+    }
+
+    [Fact]
     public void Hardware_KeepsFieldPositionsAndSeparatesCustomValues()
     {
         var empty = Array.Empty<string>();
