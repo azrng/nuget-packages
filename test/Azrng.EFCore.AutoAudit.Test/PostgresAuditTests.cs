@@ -1,3 +1,8 @@
+using System.Collections.Concurrent;
+using System.Security.Claims;
+using System.Transactions;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server;
 using Azrng.Core.Model;
 using Azrng.EFCore.AutoAudit.Domain;
 using Azrng.EFCore.AutoAudit.Service;
@@ -104,13 +109,79 @@ public class PostgresAuditTests
         Assert.Equal(1, store.Count);
     }
 
+    [PostgresFact]
+    public async Task SingletonFactory_UsesBlazorCircuitIdentityForEachOperation()
+    {
+        var connection = Environment.GetEnvironmentVariable(PostgresFactAttribute.Variable)!;
+        var store = new CountingStore();
+        var services = new ServiceCollection();
+        services.AddScoped<AuthenticationStateProvider, ServerAuthenticationStateProvider>();
+        services.AddScoped<IUserIdProvider, CircuitUser>();
+        services.AddEntityFrameworkFactory<AppContext>(o => o.ConnectionString = connection,
+            dbContextOptionBuild: (sp, options) => options.AddAuditInterceptor(sp))
+            .AddBlazorUnitOfWork<AppContext>();
+        services.AddEFCoreAutoAudit(c => c.WithStore(store), DatabaseType.PostgresSql);
+        await using var host = services.BuildServiceProvider(true);
+
+        async Task SaveAsync(string id)
+        {
+            await using var scope = host.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, id) }, "测试"));
+            var provider = (IHostEnvironmentAuthenticationStateProvider)sp.GetRequiredService<AuthenticationStateProvider>();
+            provider.SetAuthenticationState(Task.FromResult(new AuthenticationState(principal)));
+            var factory = sp.GetRequiredService<IUnitOfWorkFactory<AppContext>>();
+            await using var app = await factory.CreateAsync();
+            await app.DbContext.Database.OpenConnectionAsync();
+            await app.ExecuteSqlCommandAsync("create temp table audit_sample(id serial primary key, name text, password text)");
+            app.DbContext.Add(new Row { Name = id });
+            await app.SaveChangesAsync();
+        }
+
+        await Task.WhenAll(SaveAsync("Alice"), SaveAsync("Bob"));
+        Assert.Equal(new[] { "Alice", "Bob" }, store.Entries.Select(e => e.UpdatedBy).Order());
+        Assert.All(store.Entries, entry => Assert.Equal(entry.NewValues!["name"], entry.UpdatedBy));
+    }
+
+    private sealed class CircuitUser(AuthenticationStateProvider provider) : IUserIdProvider
+    {
+        public string? GetUserId() => provider.GetAuthenticationStateAsync().GetAwaiter().GetResult().User.Identity?.Name;
+    }
+
+    [PostgresFact]
+    public async Task AmbientTransaction_OnlyPublishesCommittedChanges()
+    {
+        var connection = Environment.GetEnvironmentVariable(PostgresFactAttribute.Variable)!;
+        var store = new CountingStore();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<AppContext>((sp, o) => o.UseNpgsql(connection).AddAuditInterceptor(sp));
+        services.AddEFCoreAutoAudit(c => c.WithStore(store), DatabaseType.PostgresSql);
+        await using var host = services.BuildServiceProvider(true);
+        foreach (var commit in new[] { false, true })
+        {
+            using var tx = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var scope = host.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            await db.Database.OpenConnectionAsync();
+            await db.Database.ExecuteSqlRawAsync(db.Database.GenerateCreateScript()
+                .Replace("CREATE TABLE", "CREATE TEMPORARY TABLE"));
+            db.Add(new Row { Name = commit ? "keep" : "discard" });
+            await db.SaveChangesAsync();
+            Assert.Empty(store.Entries);
+            if (commit) tx.Complete();
+        }
+        Assert.Equal("keep", Assert.Single(store.Entries).NewValues!["Name"]);
+    }
+
     private sealed class CountingStore : IAuditStore
     {
-        internal int Count { get; private set; }
+        internal ConcurrentBag<AuditEntryDto> Entries { get; } = new();
+        internal int Count => Entries.Count;
 
         public Task SaveAsync(ICollection<AuditEntryDto> auditEntries)
         {
-            Count += auditEntries.Count;
+            foreach (var entry in auditEntries) Entries.Add(entry);
             return Task.CompletedTask;
         }
     }

@@ -1,4 +1,6 @@
-﻿using Azrng.Core.Helpers;
+﻿using System.Runtime.CompilerServices;
+using Microsoft.EntityFrameworkCore;
+using Azrng.Core.Helpers;
 using Azrng.Core.Extension.GuardClause;
 using Azrng.Core.Model;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -14,6 +16,20 @@ internal sealed class AuditConfigOptions
     /// 识别由单例 DbContext 工厂配置的拦截器，以便每次操作创建作用域。
     /// </summary>
     internal IServiceProvider RootProvider { get; set; } = null!;
+
+    private sealed record OperationScope(DbContextId Id, WeakReference<IServiceProvider> Provider);
+    private readonly ConditionalWeakTable<DbContext, OperationScope> _operations = new();
+
+    internal void BindScope(DbContext context, IServiceProvider provider) =>
+        _operations.AddOrUpdate(context, new OperationScope(context.ContextId, new(provider)));
+
+    internal IServiceProvider? GetOperationProvider(DbContext context)
+    {
+        // 池化上下文的下一次租用不得继承上一次会话。
+        if (!_operations.TryGetValue(context, out var scope) || scope.Id != context.ContextId) return null;
+        return scope.Provider.TryGetTarget(out var provider) ? provider :
+            throw new InvalidOperationException("工作单元的会话已释放。");
+    }
 
     /// <summary>
     /// 当前数据库类型

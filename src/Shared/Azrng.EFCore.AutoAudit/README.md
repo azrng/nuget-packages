@@ -14,7 +14,7 @@
 ## 安装
 
 ```bash
-dotnet add package Azrng.EFCore.AutoAudit --version 1.0.1-beta1
+dotnet add package Azrng.EFCore.AutoAudit --version 1.0.1-beta2
 ```
 
 包支持 .NET 8 和 9。请为业务和审计上下文安装对应 EF Core 版本的数据库驱动。
@@ -98,10 +98,12 @@ builder.Services.AddDbContextFactory<OpenDbContext>((provider, options) =>
 {
     options.UseNpgsql(conn);
     options.AddAuditInterceptor(provider);
-});
+}, ServiceLifetime.Scoped);
 ```
 
-使用 `Common.EFCore.PostgresSql` 的宿主也可以在上下文工厂的选项回调中挂载拦截器。
+直接注入 `IDbContextFactory<OpenDbContext>` 且用户身份依赖当前会话时，使用上面的作用域工厂。每次操作调用 `CreateDbContextAsync()` 并用 `await using` 释放。
+
+使用 `Common.EFCore.PostgresSql` 的宿主也可以保留默认单例上下文工厂。请将 `Common.EFCore` 直接引用升级到 1.9.1 或更高版本，再注册 Blazor 工作单元工厂。
 
 ```csharp
 using Azrng.EFCore;
@@ -112,14 +114,19 @@ builder.Services.AddEntityFrameworkFactory<OpenDbContext>(
     .AddBlazorUnitOfWork<OpenDbContext>();
 ```
 
-普通请求沿用请求作用域。默认的单例上下文工厂会在保存时创建独立的审计作用域。这个作用域与 Blazor 会话作用域不同，用户 ID 提供者需要能够在操作期间获取可信的当前用户。
+组件注入 `IUnitOfWorkFactory<OpenDbContext>`，每次操作执行 `await using var work = await factory.CreateAsync();`。使用支持键控服务的依赖注入容器时，审计从创建工作单元的会话解析 `IUserIdProvider`，存储仍使用独立作用域。直接调用单例 `IDbContextFactory<T>` 无法传递会话。
+
+普通请求沿用请求作用域。用户身份在业务保存前解析，解析异常会阻止本次写入。
 
 ### 事务与写入时机
 
 - 拦截器只处理经过 EF Core `SaveChanges` 和 `SaveChangesAsync` 的变更。直接 SQL、`ExecuteUpdate` 和 `ExecuteDelete` 不经过该拦截器。
 - 需要原子提交时，在业务上下文上显式开启并通过 EF Core 提交事务。业务库和审计库使用相同提供程序并复用同一连接，或使用完全相同的连接字符串（SQLite 内存库除外）时，数据库审计加入业务事务。审计写入失败时，调用方应回滚事务。
 - 文件、自定义存储和其他数据库在收到 EF Core 提交事件后写入。显式回滚会放弃待写记录。不要在 EF Core 外部直接提交底层事务。该机制不提供跨库原子性或崩溃恢复。
-- 没有显式事务时，在业务保存成功后写入审计。如果后续写入失败，业务可能已经提交，请先确认业务结果再重试。
+- 回滚到 EF 保存点会丢弃该保存点后的延迟记录。建议只保留一个手动保存点。EF Core 8 和 9 的回调不含保存点名称。若多个活动保存点对应不同的待写记录数，回滚目标无法确定，提交前会抛出 `InvalidOperationException`，请回滚整个事务。
+- 对支持 `TransactionScope` 且业务连接已加入环境事务的关系数据库，审计在环境事务提交后通过新作用域写入，回滚不写入。此时存储异常通过 `ILogger` 记录。需要同库原子提交时请使用上面的显式 EF 事务。
+- 没有事务时，在业务保存成功后写入审计。立即写入或提交后写入的存储失败时，仍会尝试其余存储。单个错误原样抛出，多个错误合并为 `AggregateException`。环境事务按上一条处理。业务可能已经提交，请先确认业务结果再重试。
+- 关系数据库会检查本次保存是否生成了写入命令，防止后续拦截器取消保存却返回成功行数。非关系数据库请将会抑制保存的拦截器注册在审计之前。
 
 ### 使用不同的数据库
 
@@ -246,11 +253,13 @@ builder.Services.AddEFCoreAutoAudit(config =>
 
 各服务容器的过滤器和用户解析器相互独立。兼容接口 `AuditConfig.DisableAudit()` 和 `EnableAudit()` 仍是进程级开关。
 
-- `Password`、`Token`、`Secret`
+- `Password`、`PasswordHash`、`Token`、`Secret`
 - `Key`、`ApiKey`、`AccessToken`
 - `RefreshToken`、`PrivateKey`、`PublicKey`
 - `CreditCard`、`SSN`、`SocialSecurityNumber`
 - `Pin`、`Otp`、`VerificationCode`
+
+复杂属性在保存时生成独立快照。嵌套对象、字典以及 JSON 对象或数组文本中的同名字段也会被过滤。无法反序列化回原类型的复杂值会以过滤后的 `JsonElement` 传递给自定义存储。自由文本和编码后的内容请按业务需要排除整个属性。
 
 ## 操作类型枚举
 
@@ -283,6 +292,11 @@ public enum DataOperationType
 将测试进程的 `AZRNG_AUTOAUDIT_PG_CONNECTION` 指向可建表的独立 PostgreSQL 测试库。测试会创建并写入 `public.audit_record`，未配置连接串时仅跳过实库用例。
 
 ## 版本历史
+
+### 1.0.1-beta2
+
+- 修复保存点和环境事务回滚后的误记、可变属性快照、代理实体排除及嵌套敏感字段过滤。
+- 修复 Blazor 工作单元的会话身份解析。关系数据库抑制保存时不再误记，外部存储失败后继续尝试其余存储。
 
 ### 1.0.1-beta1
 

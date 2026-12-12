@@ -30,7 +30,7 @@
 ### 基础包
 
 ```bash
-dotnet add package Common.EFCore --version 1.9.0
+dotnet add package Common.EFCore --version 1.9.1
 ```
 
 ### PostgreSQL 数据库支持
@@ -370,6 +370,8 @@ builder.Services.AddEntityFrameworkFactory<OpenDbContext>(options =>
     }
 }
 ```
+
+配合 `Azrng.EFCore.AutoAudit` 1.0.1-beta2 或更高版本时，.NET 8 及以上的工作单元会关联创建它的会话，审计从该会话解析用户身份。请在会话作用域内使用并释放工作单元。
 
 工厂支持 `CreateAsync(cancellationToken)`。可与原生 `AddDbContextFactory<OpenDbContext>()` 搭配。直接注入的普通工作单元仍为作用域服务。WebAssembly 客户端通过服务器 API 获取数据。
 
@@ -711,8 +713,8 @@ catch
 
 ## 版本更新记录
 
-### 1.9.0
+### 1.9.1
 
-- 新增服务端 Blazor 工作单元工厂。隔离模型配置，统一仓储创建和条件删除行为，修复批量操作后的主键读取、分页排序、空更新、SQL 参数异常与事务绑定。
+- 修复服务端 Blazor 使用默认上下文工厂时，自动审计无法获取当前会话用户的问题。
 
 [完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Common.EFCore/CHANGELOG.md)

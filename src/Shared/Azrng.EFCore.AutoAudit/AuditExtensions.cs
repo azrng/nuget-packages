@@ -43,7 +43,7 @@ public static class AuditExtensions
     public static IAuditConfigBuilder IgnoreEntity(this IAuditConfigBuilder configBuilder, Type entityType)
     {
         // 设置实体过滤器，跳过指定类型的实体
-        configBuilder.WithEntityFilter(entityEntry => entityEntry.Entity.GetType() != entityType);
+        configBuilder.WithEntityFilter(entityEntry => entityEntry.Metadata.ClrType != entityType);
         return configBuilder;
     }
 
@@ -57,7 +57,7 @@ public static class AuditExtensions
         where TEntity : class
     {
         // 设置实体过滤器，跳过指定类型的实体
-        configBuilder.WithEntityFilter(entityEntry => entityEntry.Entity.GetType() != typeof(TEntity));
+        configBuilder.WithEntityFilter(entityEntry => entityEntry.Metadata.ClrType != typeof(TEntity));
         return configBuilder;
     }
 

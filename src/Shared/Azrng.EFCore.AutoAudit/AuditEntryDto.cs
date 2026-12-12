@@ -124,14 +124,14 @@ internal sealed class InternalAuditEntryDto : AuditEntryDto
     private void Record(PropertyEntry property, string column, bool includeUnchanged)
     {
         if (property.Metadata.IsPrimaryKey())
-            KeyValues[column] = property.CurrentValue;
+            KeyValues[column] = JsonHelper.Snapshot(property.CurrentValue);
 
         if (OperationType == DataOperationType.Update && !includeUnchanged && !property.IsModified)
             return;
 
         if (OperationType is DataOperationType.Delete or DataOperationType.Update)
-            (OriginalValues ??= new())[column] = property.OriginalValue;
+            (OriginalValues ??= new())[column] = JsonHelper.Snapshot(property.OriginalValue);
         if (OperationType is DataOperationType.Add or DataOperationType.Update)
-            (NewValues ??= new())[column] = property.CurrentValue;
+            (NewValues ??= new())[column] = JsonHelper.Snapshot(property.CurrentValue);
     }
 }
