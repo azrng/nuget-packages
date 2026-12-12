@@ -1,52 +1,34 @@
-﻿using System.Runtime.InteropServices;
+﻿using System;
+using System.Runtime.InteropServices;
 
 namespace Common.Windows.Core;
 
 /// <summary>
-/// 鼠标键盘锁定帮助类(需要管理员模式启动)
+/// 控制键盘和鼠标输入。需要管理员权限，必须由锁定时的线程解锁。
 /// </summary>
-/// <remarks>但是貌似有些场景会失效</remarks>
 public static class BlockKeyboardMouseHelper
 {
     /// <summary>
-    /// 锁定鼠标及键盘
+    /// 尝试锁定键盘和鼠标。权限不足或系统拒绝锁定时返回 false。
     /// </summary>
-    /// <returns></returns>
     public static bool Off()
     {
-        if (!WindowsPermissionHelper.IsAdministrator())
-        {
-            return false;
-        }
-
-        BlockInput(true);
-        return true;
+        return SetInputBlocked(true, WindowsPermissionHelper.IsAdministrator(), BlockInput);
     }
 
     /// <summary>
-    /// 解锁鼠标及键盘
+    /// 尝试恢复键盘和鼠标输入。权限不足或系统拒绝解锁时返回 false。
     /// </summary>
-    /// <returns></returns>
     public static bool On()
     {
-        if (!WindowsPermissionHelper.IsAdministrator())
-        {
-            return false;
-        }
-
-        BlockInput(false);
-        return true;
+        return SetInputBlocked(false, WindowsPermissionHelper.IsAdministrator(), BlockInput);
     }
 
-    // //锁定键盘和鼠标
-    // [DllImport("user32.dll")]
-    // static extern void BlockInput(bool Block);
+    internal static bool SetInputBlocked(bool block, bool isAdministrator, Func<bool, bool> blockInput)
+    {
+        return isAdministrator && blockInput(block);
+    }
 
-    /// <summary>
-    /// 锁定键盘以及鼠标
-    /// </summary>
-    /// <param name="fBlockIt"></param>
-    /// <returns></returns>
-    [DllImport("user32.dll", EntryPoint = "BlockInput")]
+    [DllImport("user32.dll")]
     private static extern bool BlockInput(bool fBlockIt);
 }

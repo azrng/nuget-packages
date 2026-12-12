@@ -31,6 +31,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\Azrng.Core\Azrng.Core.csproj"/>
+        <InternalsVisibleTo Include="Common.Windows.Core.Test"/>
     </ItemGroup>
 
     <ItemGroup>

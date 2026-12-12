@@ -70,88 +70,17 @@ using var items = searcher.Get();
 
 #### 设备指纹生成
 
-```
-指纹生成流程:
-┌─────────────────────────────────────────────────────────┐
-│ 1. 收集硬件信息                                         │
-│    - CPU ID + BIOS序列号 + 硬盘序列号 + MAC地址         │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│ 2. 添加自定义数据（可选）                               │
-│    - 用户可传入自定义字符串数组                         │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│ 3. 混合盐值                                             │
-│    - WindowsConfigConst.Salt (防止彩虹表攻击)           │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│ 4. SHA256 哈希计算                                      │
-│    - 使用 SHA256.Create() 计算哈希值                   │
-└─────────────────────────────────────────────────────────┘
-                          ↓
-┌─────────────────────────────────────────────────────────┐
-│ 5. 格式化输出                                           │
-│    - 转换为十六进制字符串，去除分隔符                   │
-└─────────────────────────────────────────────────────────┘
-```
-
-**代码实现**
-
-```csharp
-public static string GenerateFingerprint(params string[] values)
-{
-    var components = new StringBuilder();
-
-    // 收集硬件信息或使用自定义值
-    if (values.Length > 0)
-    {
-        foreach (var value in values)
-            components.Append(value);
-    }
-    else
-    {
-        components.Append(GetCpuId());
-        components.Append(GetBiosSerial());
-        components.Append(GetMainDiskId());
-        components.Append(GetMacAddress());
-    }
-
-    // 添加盐值
-    components.Append(WindowsConfigConst.Salt);
-
-    // 计算哈希
-    using var sha256 = SHA256.Create();
-    var hashBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(components.ToString()));
-
-    return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-}
-```
+1. 未传入参数时，依次读取 CPU 编号、BIOS 序列号、索引为 0 的磁盘序列号和首个具有 MAC 地址的网卡的地址。WMI 查询只取第一行，读取失败的字段使用空字符串。
+2. 指定一个或多个值时，直接按参数顺序拼接，跳过硬件查询。两种方式都保留原始空白，不加分隔符。
+3. 追加 `WindowsConfigConst.Salt`，对 UTF-8 字节调用 `SHA256.HashData`，将结果转为 64 个小写十六进制字符。修改顺序、序列化方式或盐值会使既有授权对应的指纹发生变化。
 
 #### 软件安装检测
 
-通过查询 Windows 注册表来检测软件是否已安装：
+`CheckInstall` 只读访问 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`。按 [Windows 注册表视图](https://learn.microsoft.com/en-us/windows/win32/winprog64/accessing-an-alternate-registry-view)先查 32 位视图，在 64 位系统上再查 64 位视图。
 
-```
-注册表路径:
-├── HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\
-│   └── Microsoft\Windows\CurrentVersion\Uninstall  (32位软件)
-└── HKEY_LOCAL_MACHINE\SOFTWARE\
-    └── Microsoft\Windows\CurrentVersion\Uninstall  (64位软件)
-```
-
-**检测流程**
-
-```
-1. 刷新注册表 (SHChangeNotify)
-2. 遍历卸载注册表项
-3. 读取 DisplayName 匹配软件名称
-4. 读取 InstallLocation 获取安装路径
-5. 验证可执行文件是否存在
-6. 返回完整可执行文件路径
-```
+- 按 `DisplayName` 做忽略大小写的子串匹配。无法读取单个卸载项时继续枚举。
+- `InstallLocation` 表示安装目录。去除外层引号后直接拼接相对文件路径，目录结尾是否带反斜杠均可。
+- 仅在文件存在时写入输出路径并停止枚举。没有匹配项时返回 `false` 和空字符串。
 
 ### 2. 网络检测模块 (NetWorkHelper)
 
@@ -170,24 +99,7 @@ NetWorkHelper
 
 **方式一：Ping 检测**
 
-```csharp
-public static bool PingCheckNet()
-{
-    try
-    {
-        var ping = new Ping();
-        var pr = ping.Send("www.baidu.com");
-        return pr.Status == IPStatus.Success;
-    }
-    catch
-    {
-        return false;
-    }
-}
-```
-
-- **优点**：简单易用，无需特殊权限
-- **缺点**：可能受防火墙影响，目标主机可能禁 ping
+`PingCheckNet` 用一次性 `Ping` 实例向 `www.baidu.com` 发送 ICMP 请求，仅收到成功应答时返回 `true`。目标禁用 ICMP 或防火墙拦截都可能导致检测失败。
 
 **方式二：Win32 API 检测**
 
@@ -201,8 +113,7 @@ public static bool IsNetworkAvailable()
 }
 ```
 
-- **优点**：提供更详细的网络连接信息
-- **缺点**：在某些环境下可能不准确
+`IsNetworkAvailable()` 只返回系统报告的连接状态，未验证目标主机是否可达。
 
 ### 3. 键盘鼠标锁定模块 (BlockKeyboardMouseHelper)
 
@@ -227,9 +138,8 @@ private static extern bool BlockInput(bool fBlockIt);
 
 **使用限制**
 
-1. **必须以管理员权限运行** - 否则调用失败
-2. **Ctrl+Alt+Del 无法阻止** - Windows 安全组合键始终有效
-3. **谨慎使用** - 避免程序崩溃导致无法解锁
+1. 包在权限检查通过后才调用系统 API，`Off()` 和 `On()` 返回 [BlockInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) 的执行结果。
+2. 锁定成功后应在同一线程的 `finally` 中恢复输入。自动化测试用委托模拟系统调用，避免阻塞桌面操作。
 
 ### 4. 权限检测模块 (WindowsPermissionHelper)
 
@@ -240,7 +150,7 @@ private static extern bool BlockInput(bool fBlockIt);
 ```csharp
 public static bool IsAdministrator()
 {
-    var current = WindowsIdentity.GetCurrent();
+    using var current = WindowsIdentity.GetCurrent();
     var windowsPrincipal = new WindowsPrincipal(current);
     return windowsPrincipal.IsInRole(WindowsBuiltInRole.Administrator);
 }
@@ -279,42 +189,9 @@ WindowEnumerator
 
 **窗口枚举流程**
 
-```
-1. 调用 EnumWindows() 开始枚举
-2. 对每个窗口调用回调函数
-3. 过滤顶层窗口 (GetParent() == IntPtr.Zero)
-4. 获取窗口信息
-5. 根据条件过滤窗口
-6. 返回窗口列表
-```
-
-**核心 API**
-
-```csharp
-// 枚举所有顶层窗口
-[DllImport("user32")]
-private static extern bool EnumWindows(WndEnumProc lpEnumFunc, int lParam);
-
-// 获取窗口句柄的父窗口
-[DllImport("user32")]
-private static extern IntPtr GetParent(IntPtr hWnd);
-
-// 获取窗口标题
-[DllImport("user32")]
-private static extern int GetWindowText(IntPtr hWnd, StringBuilder lptrString, int nMaxCount);
-
-// 获取窗口类名
-[DllImport("user32")]
-private static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-
-// 检测窗口是否可见
-[DllImport("user32")]
-private static extern bool IsWindowVisible(IntPtr hWnd);
-
-// 获取窗口位置和尺寸
-[DllImport("user32")]
-private static extern bool GetWindowRect(IntPtr hWnd, ref LPRECT rect);
-```
+- `EnumWindows` 使用指针宽度的回调参数。两个入口均保留 `GetParent() == IntPtr.Zero` 的窗口，通过 [GetWindowTextLengthW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowtextlengthw) 获取标题长度，使用 Unicode 版本的 `GetWindowText` 和 `GetClassName`。
+- `ExistWindowsForTitle` 跳过隐藏窗口，仅比较非空标题的前缀，匹配后立即结束枚举。最小化窗口仍可参与匹配。
+- `FindAll()` 默认排除隐藏、无标题和最小化窗口。传入谓词时，先收集窗口快照，再在托管代码中调用谓词，避免调用方的异常跨越原生回调边界。
 
 **WindowInfo 结构体**
 
@@ -326,17 +203,11 @@ public readonly struct WindowInfo
     public string Title { get; }       // 窗口标题
     public bool IsVisible { get; }     // 是否可见
     private Rectangle Bounds { get; }  // 位置和尺寸
-    public bool IsMinimized =>         // 是否最小化
-        Bounds.Left == -32000 && Bounds.Top == -32000;
+    public bool IsMinimized { get; }   // 是否最小化
 }
 ```
 
-**默认过滤条件**
-
-```csharp
-private static readonly Predicate<WindowInfo> DefaultPredicate =
-    x => x.IsVisible && !x.IsMinimized && x.Title.Length > 0;
-```
+枚举时由 [IsIconic](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) 判断最小化状态。调用方直接使用公开构造函数时，沿用矩形左上角为 `(-32000, -32000)` 的判断约定。
 
 ### 6. Win32 API 封装模块 (Win32ApiConfigHelper)
 
@@ -348,13 +219,15 @@ private static readonly Predicate<WindowInfo> DefaultPredicate =
 
 | API | DLL | 用途 |
 |-----|-----|------|
-| Netbios | NETAPI32.DLL | 获取 MAC 地址（备用方法） |
-| SHChangeNotify | shell32.dll | 刷新注册表缓存 |
+| Netbios | NETAPI32.DLL | 旧版 NetBIOS 入口，硬件查询使用 WMI |
+| SHChangeNotify | shell32.dll | 向 Shell 发送变更通知，安装检测无需调用 |
 | InternetGetConnectedState | wininet.dll | 检测网络连接状态 |
 
 #### 数据结构
 
 **Ncb (Network Control Block)**
+
+现有公开的 `Ncb` 和 `LanaEnum` 存在封送布局限制。对照 [Windows SDK 的 nb30.h](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/nb30.h)，64 位 `NCB` 的保留区为 18 字节，包内固定为 10 字节。`LANA_ENUM` 的数组应包含 255 个元素，包内为 254 个。避免用这些结构直接分配原生缓冲区。
 
 ```csharp
 [StructLayout(LayoutKind.Sequential)]
@@ -384,15 +257,7 @@ public struct AdapterStatus
 
 ### 7. 配置常量模块 (WindowsConfigConst)
 
-```csharp
-public class WindowsConfigConst
-{
-    /// <summary>
-    /// 盐值 - 用于设备指纹生成，防止彩虹表攻击
-    /// </summary>
-    internal const string Salt = "k5#F$2pX9LmQ8vR6tYw1zB3cD7eE4gH";
-}
-```
+`Salt` 是用于兼容既有指纹的固定常量，不具备保密性。
 
 ## 依赖关系图
 
@@ -411,8 +276,7 @@ public class WindowsConfigConst
                             │
                             ├── Microsoft.Win32 (注册表)
                             │
-                            └── Azrng.Core (扩展方法、日志)
-                                      ├── Extension
+                            └── Azrng.Core (日志)
                                       └── Helpers
                                           └── LocalLogHelper
 ```
@@ -435,7 +299,7 @@ public class WindowsConfigConst
 所有功能类都使用静态方法，无需实例化：
 
 ```csharp
-public static class HardwareInfo
+public class HardwareInfo
 {
     public static string GetCpuId() { ... }
 }
@@ -467,100 +331,17 @@ public readonly struct WindowInfo { ... }
 - 线程安全
 - 不可变性
 
-## 异常处理策略
+## 异常处理与资源释放
 
-### 统一异常处理模式
-
-```csharp
-try
-{
-    // 执行操作
-    using var searcher = new ManagementObjectSearcher(query);
-    // ...
-}
-catch (Exception ex)
-{
-    LocalLogHelper.LogError($"message：{ex.GetExceptionAndStack()}");
-    return defaultValue;  // 返回安全的默认值
-}
-```
-
-**处理原则**：
-1. 捕获所有异常，避免程序崩溃
-2. 记录错误日志
-3. 返回安全的默认值（如空字符串、false 等）
-4. 不向上抛出异常
-
-## 性能优化
-
-### 1. 使用 using 语句释放资源
-
-```csharp
-using var searcher = new ManagementObjectSearcher(query);
-using var items = searcher.Get();
-```
-
-### 2. 延迟执行
-
-```csharp
-// LINQ 延迟执行，避免不必要的内存分配
-return items.Cast<ManagementObject>()
-            .Select(x => x["ProcessorId"]?.ToString())
-            .FirstOrDefault() ?? string.Empty;
-```
-
-### 3. 结构体代替类
-
-`WindowInfo` 使用结构体而非类，减少堆内存分配。
-
-## 安全考虑
-
-### 1. 盐值保护
-
-设备指纹生成使用内置盐值，防止彩虹表攻击：
-
-```csharp
-components.Append(WindowsConfigConst.Salt);
-```
-
-### 2. 权限检查
-
-敏感操作（如键盘锁定）前检查权限：
-
-```csharp
-if (!WindowsPermissionHelper.IsAdministrator())
-{
-    return false;
-}
-```
-
-### 3. 异常隔离
-
-所有硬件信息获取都包含异常处理，避免信息泄露。
+- 硬件字段沿用读取失败返回空字符串的约定，日志只记录 WMI 查询目标、异常类型和错误码。
+- 查询器、结果集、枚举器、首行对象、注册表键、Windows 身份和 Ping 实例均由相应调用释放。安装检测提前返回时也会释放枚举器持有的键。
+- 设备指纹中的硬件字段可能全部为空，拼接时也保留了旧版的字段边界歧义。需要判断授权时，由调用方先验证输入的可用性，再验证签名。
 
 ## 扩展性设计
 
 ### 添加新硬件信息获取方法
 
-```csharp
-public static string GetMotherboardSerial()
-{
-    try
-    {
-        using var searcher = new ManagementObjectSearcher(
-            "Select SerialNumber From Win32_BaseBoard");
-        using var items = searcher.Get();
-        return items.Cast<ManagementObject>()
-                    .Select(x => x["SerialNumber"]?.ToString())
-                    .FirstOrDefault() ?? string.Empty;
-    }
-    catch (Exception ex)
-    {
-        LocalLogHelper.LogError($"message：{ex.GetExceptionAndStack()}");
-        return string.Empty;
-    }
-}
-```
+仅需返回首条记录的字段时，复用 `ReadFirstProperty`。新字段不自动加入默认指纹。
 
 ### 添加新的 Win32 API 封装
 
@@ -583,19 +364,14 @@ if (string.IsNullOrEmpty(cpuId))
 
 ### 2. 敏感操作前检查权限
 
-```csharp
-if (WindowsPermissionHelper.IsAdministrator())
-{
-    BlockKeyboardMouseHelper.Off();
-}
-```
+检查 `Off()` 的结果，锁定成功后按 README 示例用同一线程恢复输入。
 
 ### 3. 使用自定义指纹参数
 
 ```csharp
 // 针对特定应用场景生成指纹
 var appFingerprint = HardwareInfo.GenerateFingerprint(
-    GetCpuId(),
+    HardwareInfo.GetCpuId(),
     "MyAppSpecificSalt"
 );
 ```

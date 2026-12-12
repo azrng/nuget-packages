@@ -12,7 +12,7 @@
 ## 安装
 
 ```bash
-dotnet add package Common.Windows.Core
+dotnet add package Common.Windows.Core --version 0.0.6
 ```
 
 ## 功能特性
@@ -34,7 +34,7 @@ dotnet add package Common.Windows.Core
 检测网络连接状态的两种方式：
 
 - Ping 方式检测（简单易用）
-- Win32 API 检测（提供详细信息）
+- Win32 API 检测（返回系统报告的连接状态）
 
 ### 3. 键盘鼠标锁定 (BlockKeyboardMouseHelper)
 
@@ -50,7 +50,7 @@ dotnet add package Common.Windows.Core
 
 - 枚举所有可见窗口
 - 检查指定窗口是否存在
-- 获取窗口详细信息（句柄、类名、标题、位置、尺寸等）
+- 获取窗口句柄、类名、标题、可见性和最小化状态
 - 检查鼠标位置是否在指定范围内
 
 ### 6. Win32 API 封装 (Win32ApiConfigHelper)
@@ -58,7 +58,7 @@ dotnet add package Common.Windows.Core
 封装常用的 Win32 API 调用：
 
 - Netbios API
-- 注册表刷新通知
+- Shell 变更通知
 - 网络状态检测
 
 ## 使用示例
@@ -90,15 +90,17 @@ var biosSerial = HardwareInfo.GetBiosSerial();
 // 使用默认硬件信息生成指纹
 var fingerprint = HardwareInfo.GenerateFingerprint();
 
-// 使用自定义信息生成指纹
+// 传入自定义信息时只使用这些值，不再查询硬件
 var customFingerprint = HardwareInfo.GenerateFingerprint("customData1", "customData2");
 ```
 
 ### 检测软件安装
 
+从本机 `HKLM` 的卸载项中按显示名称匹配软件，忽略大小写。第二个参数是安装目录下的相对路径，不接受绝对路径和 `..` 路径段。找不到对应文件时返回 `false`，输出路径为空字符串。
+
 ```csharp
-// 检测是否安装了某个软件，并返回可执行文件路径
-if (HardwareInfo.CheckInstall("Visual Studio", "devenv.exe", out string installPath))
+// 假设安装项的 InstallLocation 指向应用根目录
+if (HardwareInfo.CheckInstall("Visual Studio", @"Common7\IDE\devenv.exe", out string installPath))
 {
     Console.WriteLine($"软件已安装，路径: {installPath}");
 }
@@ -117,11 +119,19 @@ bool isAvailable = NetWorkHelper.IsNetworkAvailable();
 ### 键盘鼠标锁定
 
 ```csharp
-// 锁定键盘和鼠标（需要管理员权限）
-bool locked = BlockKeyboardMouseHelper.Off();
-
-// 解锁键盘和鼠标
-bool unlocked = BlockKeyboardMouseHelper.On();
+// 仅在确需锁定输入的同步操作中使用，并由同一线程解锁
+if (BlockKeyboardMouseHelper.Off())
+{
+    try
+    {
+        // 在此执行短时间的同步操作
+    }
+    finally
+    {
+        if (!BlockKeyboardMouseHelper.On())
+            Console.Error.WriteLine("系统未能恢复键盘和鼠标输入");
+    }
+}
 ```
 
 ### 权限检测
@@ -141,7 +151,7 @@ else
 ### 窗口枚举
 
 ```csharp
-// 获取所有可见窗口
+// 获取可见、未最小化且标题非空的窗口
 var windows = WindowEnumerator.FindAll();
 
 foreach (var window in windows)
@@ -153,7 +163,7 @@ foreach (var window in windows)
     Console.WriteLine($"最小化: {window.IsMinimized}");
 }
 
-// 检查指定标题的窗口是否存在
+// 按区分大小写的标题前缀查找可见窗口，包含最小化窗口
 bool exists = WindowEnumerator.ExistWindowsForTitle("Notepad");
 
 // 检查鼠标位置是否在指定范围内
@@ -167,27 +177,35 @@ var specificWindows = WindowEnumerator.FindAll(w =>
 ## 依赖项
 
 - `System.Management` - 用于 WMI 查询获取硬件信息
-- `Azrng.Core` - 核心工具库（提供扩展方法和日志帮助）
+- `Azrng.Core` - 记录硬件与注册表读取失败的日志
 
 ## 注意事项
 
 1. **硬件信息获取**
    - 部分 WMI 查询可能需要管理员权限
    - 虚拟机环境下的硬件信息可能与物理机不同
-   - 设备指纹包含内置盐值，确保唯一性
+   - 默认按 CPU、BIOS、索引为 0 的磁盘、MAC 地址的顺序拼接，读取失败的字段为空字符串
+   - 为兼容既有授权，字段之间没有分隔符。`("ab", "c")` 和 `("a", "bc")` 会生成相同指纹。硬件信息全部缺失时也会得到固定值，不能仅凭指纹判断设备唯一性
 
 2. **网络检测**
-   - Ping 方式可能受防火墙影响
+   - `PingCheckNet()` 会向 `www.baidu.com` 发送请求，结果可能受防火墙影响
    - Win32 API 方式在某些环境下可能不准确
 
 3. **键盘鼠标锁定**
    - 必须以管理员权限运行
    - 某些场景下可能失效（如 Ctrl+Alt+Del）
-   - 使用时需谨慎，避免无法解锁
+   - 检查锁定和解锁的返回值，避免在两次调用之间使用 `await` 切换线程
 
 4. **窗口枚举**
-   - 仅枚举顶层窗口
-   - 默认过滤不可见和最小化的窗口
+   - 仅枚举没有父窗口和所有者的顶层窗口
+   - `FindAll(match)` 使用自定义条件替代默认筛选，可查看隐藏窗口和无标题窗口
+
+5. **NetBIOS 互操作**
+   - `Ncb` 在 64 位进程中的布局和 `LanaEnum` 的数组长度与 [Windows SDK](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/nb30.h) 不一致。请避免直接使用这两个结构进行原生调用。获取 MAC 地址可使用 `HardwareInfo.GetMacAddress()`
+
+## 本地测试
+
+默认测试不锁定键盘鼠标。需要验证本机 WMI 查询和默认指纹时，在运行测试的进程中设置 `COMMON_WINDOWS_CORE_TEST_WMI=1`，未设置时跳过这 5 项测试。
 
 ## 版本历史
 

@@ -9,7 +9,7 @@ namespace Common.Windows.Core;
 public class Win32ApiConfigHelper
 {
     /// <summary>
-    /// 获取mac地址使用用到
+    /// 旧版 NetBIOS 调用。现有 Ncb 布局不适用于 64 位进程，获取 MAC 地址请使用 HardwareInfo.GetMacAddress()。
     /// </summary>
     /// <param name="ncb"></param>
     /// <returns></returns>
@@ -17,7 +17,7 @@ public class Win32ApiConfigHelper
     public static extern char Netbios(ref Ncb ncb);
 
     /// <summary>
-    /// 刷新注册表时候用到
+    /// 向 Windows Shell 发送变更通知。
     /// </summary>
     /// <param name="wEventId"></param>
     /// <param name="uFlags"></param>

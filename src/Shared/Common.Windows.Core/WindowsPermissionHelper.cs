@@ -13,7 +13,7 @@ namespace Common.Windows.Core
         /// <returns></returns>
         public static bool IsAdministrator()
         {
-            var current = WindowsIdentity.GetCurrent();
+            using var current = WindowsIdentity.GetCurrent();
             var windowsPrincipal = new WindowsPrincipal(current);
             return windowsPrincipal.IsInRole(WindowsBuiltInRole.Administrator);
         }
