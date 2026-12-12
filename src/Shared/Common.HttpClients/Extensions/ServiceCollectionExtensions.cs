@@ -66,7 +66,10 @@ namespace Common.HttpClients
                                         .ConfigurePrimaryHttpMessageHandler(serviceProvider =>
                                         {
                                             var config = serviceProvider.GetRequiredService<IOptionsMonitor<HttpClientOptions>>().Get(name);
-                                            var handler = new HttpClientHandler();
+                                            var handler = new HttpClientHandler
+                                            {
+                                                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli
+                                            };
 
                                             if (config.IgnoreUntrustedCertificate)
                                             {

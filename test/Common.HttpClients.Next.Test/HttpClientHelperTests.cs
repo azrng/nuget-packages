@@ -355,6 +355,49 @@ namespace Common.HttpClients.Next.Test
         }
 
         [Fact]
+        public async Task PostAsync_ContentTypeOverride_ShouldReplaceDefaultAndKeepOtherHeaders()
+        {
+            const string customType = "application/merge-patch+json";
+            using var client = NewClient(request =>
+            {
+                var content = Assert.IsType<StringContent>(request.Content);
+                Assert.Equal(customType, Assert.Single(content.Headers.GetValues("Content-Type")));
+                Assert.Equal(2, request.Headers.Accept.Count);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            });
+            var headers = new HttpHeaders { ["content-type"] = customType };
+            headers.Add("Accept", new[] { "application/json", "text/plain" });
+
+            var result = await CreateHelper(client).PostAsync<string>("https://unit.test/post", new { id = 1 },
+                new HttpSendOptions { Headers = headers });
+
+            Assert.True(result.IsSuccess);
+        }
+
+        [Theory]
+        [InlineData("multipart/form-data")]
+        [InlineData("multipart/form-data; boundary=wrong")]
+        public async Task PostFormDataAsync_ContentTypeOverride_ShouldKeepMultipartBoundary(string contentType)
+        {
+            using var client = NewClient(request =>
+            {
+                var content = Assert.IsType<MultipartFormDataContent>(request.Content);
+                var value = Assert.Single(content.Headers.GetValues("Content-Type"));
+                var boundary = Assert.Single(MediaTypeHeaderValue.Parse(value).Parameters);
+                Assert.Equal("boundary", boundary.Name);
+                Assert.Equal("test-boundary", boundary.Value?.Trim('"'));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            });
+            var options = new HttpSendOptions { Headers = new HttpHeaders { ["Content-Type"] = contentType } };
+            using var form = new MultipartFormDataContent("test-boundary");
+            form.Add(new StringContent("sample"), "title");
+
+            var result = await CreateHelper(client).PostFormDataAsync<string>("https://unit.test/upload", form, options);
+
+            Assert.True(result.IsSuccess);
+        }
+
+        [Fact]
         public async Task PostSoapAsync_ShouldUseSoapContentType()
         {
             string? mediaType = null;

@@ -41,8 +41,18 @@ namespace Common.HttpClients.Utils
                 return url;
             }
 
-            var separator = url.Contains('?') ? "&" : "?";
-            return $"{url}{separator}{queryString}";
+            // 片段不会发送给服务端，其中的问号也不能参与查询串判断。
+            var fragmentIndex = url.IndexOf('#');
+            var address = fragmentIndex < 0 ? url : url[..fragmentIndex];
+            var fragment = fragmentIndex < 0 ? string.Empty : url[fragmentIndex..];
+            var queryIndex = address.IndexOf('?');
+            var separator = "?";
+            if (queryIndex >= 0)
+            {
+                separator = queryIndex == address.Length - 1 || address.EndsWith('&') ? string.Empty : "&";
+            }
+
+            return $"{address}{separator}{queryString}{fragment}";
         }
 
         private static List<KeyValuePair<string, string?>> ExtractKeyValuePairs(object parameters)

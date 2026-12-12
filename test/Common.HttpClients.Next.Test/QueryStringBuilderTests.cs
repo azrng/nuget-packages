@@ -97,6 +97,17 @@ namespace Common.HttpClients.Next.Test
             Assert.Contains("?fixed=true&page=1", url);
         }
 
+        [Theory]
+        [InlineData("get#page", "get?n=42#page")]
+        [InlineData("/get#tab?x=1", "/get?n=42#tab?x=1")]
+        [InlineData("https://unit.test/get?a=%23#tab", "https://unit.test/get?a=%23&n=42#tab")]
+        [InlineData("get?#", "get?n=42#")]
+        [InlineData("get?a=1&#tab", "get?a=1&n=42#tab")]
+        public void AppendQuery_ShouldInsertBeforeFragment(string url, string expected)
+        {
+            Assert.Equal(expected, QueryStringBuilder.AppendQuery(url, new { n = 42 }));
+        }
+
         [Fact]
         public void AppendQuery_DateTime_ShouldUseConfiguredFormat()
         {

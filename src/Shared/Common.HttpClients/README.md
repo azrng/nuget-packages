@@ -202,6 +202,8 @@ var result = await _httpHelper.GetStreamAsync("https://api.example.com/files/1")
 
 ### 查询参数
 
+URL 含有 `#` 片段时，`Query` 会追加到片段之前，并保留已有查询参数。例如 `get?type=a#page` 追加 `n=42` 后得到 `get?type=a&n=42#page`。
+
 通过 `HttpSendOptions.Query` 自动构建 URL 查询字符串，支持匿名对象、`IDictionary<string, string>`、`NameValueCollection`：
 
 ```csharp
@@ -247,6 +249,20 @@ var result = await _httpHelper.PostFormDataAsync<UploadResponse>(
 using var form = new MultipartFormDataContent();
 form.Add(new ByteArrayContent(fileBytes), "file", "document.pdf");
 var result = await _httpHelper.PostFormDataAsync<UploadResponse>("https://api.example.com/upload", form);
+```
+
+### 压缩响应
+
+`AddHttpClientService` 创建的默认处理器会协商并自动解压 `Content-Encoding: gzip` 和 `Content-Encoding: br`。JSON、`RawBody`、流、文件下载和 `SendAsync` 都读取解压后的内容。仅设置 `Content-Type: application/gzip` 的压缩文件保持原始字节。
+
+需要保留服务端发送的压缩字节时，可以为独立的命名客户端指定处理器。调用方自行提供的 `HttpClient` 或主处理器沿用自身的解压设置。
+
+```csharp
+services.AddHttpClientService("raw", _ => { })
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+    {
+        AutomaticDecompression = System.Net.DecompressionMethods.None
+    });
 ```
 
 ### 流式读取大响应体
@@ -303,6 +319,8 @@ HttpResponseMessage response = await _httpHelper.SendAsync(request); // 返回�
 ```
 
 ## 请求头（HttpHeaders）
+
+有请求体时，`HttpSendOptions.Headers` 中的 `Content-Type` 以首个值替换默认媒体类型。`multipart/form-data` 的 `boundary` 由实际请求体决定。
 
 通过 `HttpSendOptions.Headers`（类型 `HttpHeaders`）传递请求头。单值用索引器直接赋字符串，多值用 `Add` 追加：
 

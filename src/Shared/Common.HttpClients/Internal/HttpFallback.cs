@@ -2,6 +2,7 @@ using Polly.CircuitBreaker;
 using Polly.RateLimiting;
 using Polly.Timeout;
 using System;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 
@@ -13,7 +14,7 @@ namespace Common.HttpClients
 
         // 调用方主动取消由入口单独判断，不能转为降级响应。
         internal static bool ShouldHandle(Exception? exception) =>
-            exception is HttpRequestException or OperationCanceledException or TimeoutException
+            exception is HttpRequestException or InvalidDataException or OperationCanceledException or TimeoutException
                 or TimeoutRejectedException or BrokenCircuitException or RateLimiterRejectedException;
 
         internal static HttpResponseMessage CreateResponse() =>

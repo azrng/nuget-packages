@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -425,7 +426,11 @@ namespace Common.HttpClients
 
                 if (string.Equals(key, "Content-Type", StringComparison.OrdinalIgnoreCase))
                 {
-                    request.Content?.Headers.TryAddWithoutValidation(key, values);
+                    if (content != null && values.Count > 0)
+                    {
+                        // Content-Type 是单值头，按 HttpHeaders 的单值读取约定取首值并替换默认值。
+                        content.Headers.ContentType = ResolveContentType(content, values[0]);
+                    }
                     continue;
                 }
 
@@ -436,6 +441,31 @@ namespace Common.HttpClients
             }
 
             return request;
+        }
+
+        private static MediaTypeHeaderValue ResolveContentType(HttpContent content, string value)
+        {
+            var contentType = MediaTypeHeaderValue.Parse(value);
+            if (content is not MultipartFormDataContent ||
+                !string.Equals(contentType.MediaType, "multipart/form-data", StringComparison.OrdinalIgnoreCase))
+            {
+                return contentType;
+            }
+
+            // multipart 分隔符由实际请求体决定，调用方省略或传错时仍须保持一致。
+            static bool IsBoundary(NameValueHeaderValue parameter) =>
+                parameter.Name.Equals("boundary", StringComparison.OrdinalIgnoreCase);
+
+            var boundary = content.Headers.ContentType?.Parameters.FirstOrDefault(IsBoundary);
+            if (boundary != null)
+            {
+                foreach (var supplied in contentType.Parameters.Where(IsBoundary).ToArray())
+                {
+                    contentType.Parameters.Remove(supplied);
+                }
+                contentType.Parameters.Add(boundary);
+            }
+            return contentType;
         }
 
         private Task<HttpResponseMessage> SendCoreAsync(HttpRequestMessage request, CancellationToken cancellation,
