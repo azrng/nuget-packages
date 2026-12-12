@@ -13,7 +13,7 @@
 ## 安装
 
 ```bash
-dotnet add package Common.Windows.Core --version 0.1.0
+dotnet add package Common.Windows.Core --version 0.1.1
 ```
 
 ## 功能特性
@@ -289,12 +289,9 @@ $env:COMMON_WINDOWS_CORE_TEST_LOCAL = '1'
 
 ## 当前版本
 
-### 0.1.0
+### 0.1.1
 
-- 新增 V2 设备指纹，保留旧指纹和已有授权校验方式。
-- 新增硬件与系统快照、网卡信息、异步连通性检查及当前用户和本机的软件查询。
-- 增加 .NET 10 Windows 目标。旧 NetBIOS 接口标记为弃用。
-- 修复安装路径、窗口标题和最小化判断、键鼠操作结果误报，改进资源释放。
+- 补充 .NET 6 至 10 的 Windows 回归测试和本机测试说明。公开 API、设备指纹算法和运行时行为保持不变。
 
 [查看完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Common.Windows.Core/CHANGELOG.md)
 

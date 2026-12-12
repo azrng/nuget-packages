@@ -6,7 +6,7 @@
         <Copyright>版权归Azrng所有</Copyright>
         <Title>Windows Core Utilities</Title>
         <Description>一些windows常用的操作</Description>
-        <Version>0.1.0</Version>
+        <Version>0.1.1</Version>
         <PackageId>Common.Windows.Core</PackageId>
         <PackageProjectUrl>https://azrng.github.io/nuget-docs</PackageProjectUrl>
         <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
