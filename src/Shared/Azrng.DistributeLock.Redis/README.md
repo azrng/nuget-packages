@@ -17,13 +17,13 @@
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.DistributeLock.Redis
+Install-Package Azrng.DistributeLock.Redis -Version 1.0.0
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.Redis --version 0.4.0
+dotnet add package Azrng.DistributeLock.Redis --version 1.0.0
 ```
 
 ## 基本要求
@@ -228,7 +228,11 @@ end
 
 ## 版本更新记录
 
-### 0.4.0 (最新)
+### 1.0.0 (最新)
+  * 首次请求和重试共用取锁超时。超时后若收到成功响应，后台会按原持有者的锁值尝试释放。
+  * 重复注册保留首次配置。依赖 Core 1.0.0，自动续期要求租期至少 100 毫秒，释放失败会抛出异常。
+
+### 0.4.0
   * ✨ 新增：`LockAsync` 返回 `LockInstance?`，支持 `LockLostToken` 锁丢失通知
   * ✅ 改进：注册时校验连接字符串与默认过期时间
   * ✅ 改进：初始化失败日志不再输出连接字符串，避免泄漏密码

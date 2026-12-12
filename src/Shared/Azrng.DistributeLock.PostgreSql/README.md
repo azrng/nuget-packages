@@ -16,13 +16,13 @@
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.DistributeLock.PostgreSql
+Install-Package Azrng.DistributeLock.PostgreSql -Version 1.0.0
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.PostgreSql --version 0.3.0
+dotnet add package Azrng.DistributeLock.PostgreSql --version 1.0.0
 ```
 
 ## 取锁和释放
@@ -152,6 +152,10 @@ CREATE TABLE distribute_lock (
 运行 `Azrng.DistributeLock.Pgsql.Test` 前，用进程环境变量 `AZRNG_LOCK_PG_CONN` 指定独立测试实例的连接字符串。测试会写入和删除测试锁。未设置时跳过集成测试，注册校验仍会执行。
 
 ## 版本更新记录
+
+* 1.0.0
+  * 取锁重试间归还连接，原子接管过期锁，避免返回已经过期的租约。锁操作独立于业务事务。
+  * 重复注册保留首次配置。依赖 Core 1.0.0，自动续期要求租期至少 100 毫秒，释放失败会抛出异常。
 
 * 0.3.0
   * 过期判断改用数据库时钟（原实现使用客户端硬编码 UTC+8 时间，多机时钟偏移会影响锁正确性；升级后存量未过期锁的 expire_time 若为东八区时间，短时间内可能被视为未过期，锁本身生命周期短，影响一般可忽略）

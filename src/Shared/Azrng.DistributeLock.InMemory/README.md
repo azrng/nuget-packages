@@ -16,13 +16,13 @@
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.DistributeLock.InMemory
+Install-Package Azrng.DistributeLock.InMemory -Version 1.0.0
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.InMemory --version 0.4.0
+dotnet add package Azrng.DistributeLock.InMemory --version 1.0.0
 ```
 
 ## 取锁和释放
@@ -126,6 +126,10 @@ public class MyService
 3. 每个提供者实例有独立字典。不同容器、不同进程之间需要使用 Redis 或 PostgreSQL 协调
 
 ## 版本更新记录
+
+* 1.0.0
+  * 同一服务集合重复注册时保留第一个锁提供者。零等待只尝试一次，过期锁可被原子接管。
+  * 依赖 Core 1.0.0。自动续期要求租期至少 100 毫秒，释放失败会抛出异常。
 
 * 0.4.0
   * 实现真实的过期语义：锁过期后可被接管，续期和释放校验锁值，与 Redis / PostgreSQL 行为对齐

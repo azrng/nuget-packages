@@ -17,13 +17,13 @@
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.DistributeLock.Core
+Install-Package Azrng.DistributeLock.Core -Version 1.0.0
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.Core --version 0.4.0
+dotnet add package Azrng.DistributeLock.Core --version 1.0.0
 ```
 
 ## 取锁和释放
@@ -116,6 +116,10 @@ if (lockInstance != null)
 * pg数据库分布式锁：Azrng.DistributeLock.PostgreSql
 
 ## 版本更新记录
+
+* 1.0.0
+  * 自动续期要求租期至少 100 毫秒。确认丢锁时立即取消 `LockLostToken`，临时异常仅在剩余租期内重试。
+  * 已持有或已释放的实例不能再次取锁。`DisposeAsync` 会将释放异常传递给调用方。
 
 * 0.4.0
   * `LockAsync` 返回类型由 `IAsyncDisposable?` 调整为 `LockInstance?`（`await using` 用法不受影响；将返回值赋给 `Task<IAsyncDisposable?>` 委托时需改为 `async/await` 包装）
