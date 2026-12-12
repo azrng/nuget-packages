@@ -10,33 +10,43 @@ let currentTab = 'logs';
 let currentFilters = {
     keyword: '',
     level: '',
-    requestId: '',
-    source: '',
-    application: '',
     startTime: null,
     endTime: null
 };
-let isLoading = false;
-let statusRefreshHandle = null;
+let listRequest;
+const levels = ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'];
+const datePicker = document.getElementById('datePicker');
+const modal = document.getElementById('logDetailModal');
 
 // 初始化
 document.addEventListener('DOMContentLoaded', () => {
     initEventListeners();
     initDateTimeRange(); // 先使用客户端时间初始化
-    loadLogs();
+    loadList();
     refreshDashboardStatus(true);
-    statusRefreshHandle = window.setInterval(() => refreshDashboardStatus(false), 10000);
+    window.setInterval(() => refreshDashboardStatus(false), 10000);
 });
 
 // 初始化事件监听
 function initEventListeners() {
-    // 标签切换
-    document.querySelectorAll('.tab').forEach(tab => {
-        tab.addEventListener('click', (e) => {
-            e.preventDefault();
-            const tabName = tab.dataset.tab;
-            switchTab(tabName);
+    const tabs = Array.from(document.querySelectorAll('.tab'));
+    tabs.forEach(tab => {
+        tab.addEventListener('click', () => switchTab(tab.dataset.tab));
+        tab.addEventListener('keydown', event => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                const other = tabs.find(item => item !== tab);
+                other.focus();
+                other.click();
+            }
         });
+    });
+
+    document.addEventListener('click', event => {
+        if (!datePicker.contains(event.target)) datePicker.open = false;
+    });
+    modal.querySelector('.btn-close').addEventListener('click', () => modal.close());
+    modal.addEventListener('click', event => {
+        if (event.target === modal) modal.close();
     });
 
     // 搜索
@@ -46,26 +56,18 @@ function initEventListeners() {
     });
 
     // 刷新
-    document.getElementById('btnRefresh').addEventListener('click', () => {
-        if (isLoading) return;
-        if (currentTab === 'logs') {
-            loadLogs();
-        } else {
-            loadTraces();
-        }
-    });
+    document.getElementById('btnRefresh').addEventListener('click', loadList);
 
     // 键盘快捷键
     document.addEventListener('keydown', (e) => {
         // Ctrl+R 或 Cmd+R 刷新
         if ((e.ctrlKey || e.metaKey) && e.key === 'r') {
             e.preventDefault();
-            if (currentTab === 'logs') loadLogs();
-            else loadTraces();
+            loadList();
         }
-        // Esc 关闭弹窗
-        if (e.key === 'Escape') {
-            closeLogDetail();
+        if (e.key === 'Escape' && datePicker.open) {
+            datePicker.open = false;
+            datePicker.querySelector('summary').focus();
         }
     });
 
@@ -73,44 +75,51 @@ function initEventListeners() {
     document.getElementById('ddlLevel').addEventListener('change', () => {
         currentFilters.level = document.getElementById('ddlLevel').value;
         currentPage = 1;
-        if (currentTab === 'logs') loadLogs();
+        if (currentTab === 'logs') loadList();
     });
 
     // 日期范围
     document.getElementById('btnDateRange').addEventListener('click', () => {
         currentFilters.startTime = document.getElementById('txtStartTime').value || null;
         currentFilters.endTime = document.getElementById('txtEndTime').value || null;
+        updateRangeSelection(null);
+        datePicker.querySelector('summary').focus();
         currentPage = 1;
-        if (currentTab === 'logs') loadLogs();
-        else loadTraces();
+        loadList();
     });
 
     // 快捷日期选择
     document.querySelectorAll('.btn-quick-date').forEach(btn => {
         btn.addEventListener('click', () => {
             const now = new Date();
-            let startTime;
-
-            if (btn.dataset.minutes) {
-                startTime = new Date(now.getTime() - parseInt(btn.dataset.minutes) * 60 * 1000);
-            } else if (btn.dataset.hours) {
-                startTime = new Date(now.getTime() - parseInt(btn.dataset.hours) * 60 * 60 * 1000);
-            } else if (btn.dataset.days) {
-                startTime = new Date(now.getTime() - parseInt(btn.dataset.days) * 24 * 60 * 60 * 1000);
-            }
+            const minutes = Number(btn.dataset.minutes || btn.dataset.hours * 60);
+            const startTime = new Date(now.getTime() - minutes * 60 * 1000);
+            updateRangeSelection(btn);
 
             document.getElementById('txtStartTime').value = formatDateTimeLocal(startTime);
             document.getElementById('txtEndTime').value = formatDateTimeLocal(now);
             currentFilters.startTime = startTime.toISOString();
             currentFilters.endTime = now.toISOString();
             currentPage = 1;
-            if (currentTab === 'logs') loadLogs();
-            else loadTraces();
+            loadList();
         });
     });
 }
 
-// 初始化日期范围（默认最近 1 小时）
+function updateRangeSelection(selected) {
+    datePicker.open = false;
+    document.querySelectorAll('.btn-quick-date').forEach(button => {
+        button.setAttribute('aria-pressed', String(button === selected));
+    });
+    const custom = !selected && (currentFilters.startTime || currentFilters.endTime);
+    datePicker.classList.toggle('selected', Boolean(custom));
+    document.getElementById('rangeLabel').textContent = custom ? '自定义' : '时间范围';
+    datePicker.querySelector('summary').title = custom
+        ? [currentFilters.startTime, currentFilters.endTime].map(t => t ? t.replace('T', ' ') : '不限').join(' 至 ')
+        : '自定义时间范围';
+}
+
+// 提供最近一小时的输入初值，用户应用后才筛选。
 function initDateTimeRange() {
     const now = new Date();
     const oneHourAgo = new Date(now.getTime() - ONE_HOUR_MS);
@@ -128,7 +137,7 @@ async function refreshDashboardStatus(updateDateRange) {
         const data = await response.json();
         const serverTime = new Date(data.serverTime);
 
-        if (updateDateRange) {
+        if (updateDateRange && !datePicker.open && !currentFilters.startTime && !currentFilters.endTime) {
             const oneHourAgo = new Date(serverTime.getTime() - ONE_HOUR_MS);
             document.getElementById('txtStartTime').value = formatDateTimeLocal(oneHourAgo);
             document.getElementById('txtEndTime').value = formatDateTimeLocal(serverTime);
@@ -163,18 +172,21 @@ function switchTab(tabName) {
     currentTab = tabName;
 
     document.querySelectorAll('.tab').forEach(tab => {
-        tab.classList.toggle('active', tab.dataset.tab === tabName);
+        const active = tab.dataset.tab === tabName;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
     });
+
+    // 追踪接口只接受时间范围，隐藏不参与查询的筛选项。
+    document.getElementById('logFilters').hidden = tabName !== 'logs';
+    document.getElementById('traceCount').hidden = tabName !== 'traces';
 
     document.querySelectorAll('.panel').forEach(panel => {
         panel.classList.toggle('active', panel.id === `panel${tabName.charAt(0).toUpperCase() + tabName.slice(1)}`);
     });
 
-    if (tabName === 'logs') {
-        loadLogs();
-    } else {
-        loadTraces();
-    }
+    loadList();
 }
 
 // 执行搜索
@@ -189,180 +201,144 @@ function performSearch() {
 
     currentFilters.keyword = keyword;
     currentPage = 1;
-    if (currentTab === 'logs') {
-        loadLogs();
-    } else {
-        loadTraces();
-    }
+    loadList();
 }
 
-// 加载日志列表
-async function loadLogs() {
-    if (isLoading) return;
-
-    isLoading = true;
+// 连续切换筛选条件时，只展示最后一次请求的结果。
+async function loadList() {
+    listRequest?.abort();
+    listRequest = new AbortController();
+    const { signal } = listRequest;
+    const isLogs = currentTab === 'logs';
+    const list = document.getElementById(isLogs ? 'logList' : 'traceList');
     setRefreshButtonLoading(true);
-
-    const listEl = document.getElementById('logList');
-    listEl.innerHTML = '<div class="empty-state"><p>加载中...</p></div>';
+    document.getElementById('lastUpdated').textContent = '';
+    document.getElementById(isLogs ? 'logPagination' : 'traceCount').replaceChildren();
+    list.innerHTML = '<div class="empty-state">加载中…</div>';
 
     try {
-        const params = new URLSearchParams({
-            pageIndex: currentPage.toString(),
-            pageSize: DEFAULT_PAGE_SIZE.toString(),
-            orderByTimeAscending: 'false' // 默认时间倒序
-        });
+        const params = new URLSearchParams();
+        if (isLogs) {
+            params.set('pageIndex', currentPage);
+            params.set('pageSize', DEFAULT_PAGE_SIZE);
+            params.set('orderByTimeAscending', 'false');
+            if (currentFilters.keyword) params.set('keyword', currentFilters.keyword);
+            if (currentFilters.level) params.set('level', currentFilters.level);
+        }
+        if (currentFilters.startTime) params.set('startTime', new Date(currentFilters.startTime).toISOString());
+        if (currentFilters.endTime) params.set('endTime', new Date(currentFilters.endTime).toISOString());
 
-        if (currentFilters.keyword) params.append('keyword', currentFilters.keyword);
-        if (currentFilters.level) params.append('level', currentFilters.level);
-        if (currentFilters.requestId) params.append('requestId', currentFilters.requestId);
-        if (currentFilters.startTime) params.append('startTime', new Date(currentFilters.startTime).toISOString());
-        if (currentFilters.endTime) params.append('endTime', new Date(currentFilters.endTime).toISOString());
-
-        const response = await fetch(`${API_BASE}/logs?${params}`);
+        const response = await fetch(`${API_BASE}/${currentTab}?${params}`, { signal });
+        if (!response.ok) throw new Error(response.status);
         const result = await response.json();
-
-        renderLogList(result);
-        renderPagination(result);
+        if (signal.aborted) return;
+        list.scrollTop = 0;
+        if (isLogs) {
+            renderLogList(result);
+            renderPagination(result);
+        } else {
+            renderTraceList(result);
+            document.getElementById('traceCount').textContent = `共 ${result.length} 条追踪`;
+        }
+        document.getElementById('lastUpdated').textContent = '更新于 ' + formatTimestamp(new Date()).slice(11, 19);
     } catch (error) {
-        console.error('加载日志失败:', error);
-        listEl.innerHTML = '<div class="empty-state"><p>加载失败</p></div>';
+        if (signal.aborted) return;
+        console.error('加载列表失败', error);
+        list.innerHTML = '<div class="empty-state" role="alert">加载失败，请刷新重试</div>';
     } finally {
-        isLoading = false;
-        setRefreshButtonLoading(false);
+        if (!signal.aborted) setRefreshButtonLoading(false);
     }
 }
 
-// 渲染日志列表（使用文档片段优化性能）
+function levelName(level) {
+    return typeof level === 'number' ? levels[level] || 'Unknown' : String(level);
+}
+
+// 列表和追踪弹窗共用相同的时间、级别及消息格式。
+function renderLogFields(log) {
+    const level = levelName(log.level);
+    const timestamp = formatTimestamp(log.timestamp);
+    return `
+        <span class="log-time"><span>${timestamp.slice(0, 10)}</span> ${timestamp.slice(11)}</span>
+        <span class="log-level ${escapeHtml(level.toLowerCase())}">${escapeHtml(level)}</span>
+        <span class="log-message">${escapeHtml(log.message)}</span>
+    `;
+}
+
 function renderLogList(result) {
     const listEl = document.getElementById('logList');
-
     if (!result.items || result.items.length === 0) {
         listEl.innerHTML = renderEmptyState('没有相关日志', 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z');
         return;
     }
 
-    // 使用文档片段减少重排
     const fragment = document.createDocumentFragment();
-
     result.items.forEach(log => {
-        // 将 level 转换为字符串（处理数字枚举和字符串两种情况）
-        const levelStr = typeof log.level === 'number'
-            ? ['trace', 'debug', 'information', 'warning', 'error', 'critical'][log.level] || 'unknown'
-            : String(log.level).toLowerCase();
-
-        // 用于显示的 Level 文本（首字母大写）
-        const levelDisplay = typeof log.level === 'number'
-            ? ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'][log.level] || 'Unknown'
-            : String(log.level);
-
         const logItem = document.createElement('div');
         logItem.className = `log-item ${getLogClass(log.level)}`;
-        logItem.dataset.logId = log.id;
-        logItem.onclick = () => toggleLogDetail(logItem);
-
+        const source = escapeHtml(log.source || log.logger || '—');
         logItem.innerHTML = `
-            <div class="log-header">
-                <span class="log-time">${formatTimestamp(log.timestamp)}</span>
-                <span class="log-level ${levelStr}">${levelDisplay}</span>
-                <span class="log-message">${escapeHtml(log.message)}</span>
-            </div>
-            <div class="log-detail">
-                <table class="property-table">
-                    ${renderPropertyRows(log)}
-                </table>
-                ${log.exception ? `<div class="stack-trace">${escapeHtml(log.exception)}</div>` : ''}
-            </div>
+            <button class="log-header" aria-expanded="false">
+                ${renderLogFields(log)}
+                <span class="log-source" title="${source}">${source}</span>
+            </button>
+            <div class="log-detail" hidden></div>
         `;
 
-        // 从单元格读取文本，避免把日志内容拼接到可执行的事件属性里。
-        logItem.querySelector('.log-detail').addEventListener('click', event => {
-            event.stopPropagation();
-            const button = event.target.closest('[data-search-key]');
-            if (button) {
-                quickSearch(button.dataset.searchKey, button.closest('tr').querySelector('td').textContent);
+        const header = logItem.querySelector('.log-header');
+        const detail = logItem.querySelector('.log-detail');
+        header.addEventListener('click', () => {
+            const opening = detail.hidden;
+            const previous = listEl.querySelector('[aria-expanded="true"]');
+            if (previous) {
+                previous.setAttribute('aria-expanded', 'false');
+                previous.nextElementSibling.hidden = true;
             }
+
+            // 按需构建详情，避免首屏为每条日志创建整张属性表。
+            if (opening && !detail.hasChildNodes()) {
+                detail.innerHTML = `
+                    <table class="property-table">${renderPropertyRows(log)}</table>
+                `;
+            }
+            header.setAttribute('aria-expanded', String(opening));
+            detail.hidden = !opening;
+        });
+
+        detail.addEventListener('click', event => {
+            const button = event.target.closest('[data-search-key]');
+            if (button) quickSearch(button.dataset.searchKey, button.closest('tr').querySelector('td').textContent);
         });
         fragment.appendChild(logItem);
     });
-
-    // 清空并一次性添加所有元素
-    listEl.innerHTML = '';
-    listEl.appendChild(fragment);
+    listEl.replaceChildren(fragment);
 }
 
 // 渲染属性行
 function renderPropertyRows(log) {
-    const props = log.getAllProperties ? log.getAllProperties() : log;
-    const propertyOrder = [
-        'timestamp', 'level', 'message', 'source', 'requestId', 'connectionId',
-        'requestPath', 'requestMethod', 'responseStatusCode', 'elapsedMilliseconds',
-        'threadId', 'threadName', 'processId', 'machineName', 'application',
-        'appVersion', 'environment', 'sdkVersion', 'logger', 'actionId', 'actionName', 'exception'
-    ];
+    const fields = ['message', 'source', 'timestamp', 'level', 'requestId', 'requestMethod',
+        'requestPath', 'responseStatusCode', 'elapsedMilliseconds', 'application', 'environment',
+        'appVersion', 'connectionId', 'threadId', 'threadName', 'processId', 'machineName',
+        'sdkVersion', 'logger', 'actionId', 'actionName', 'exception'];
+    const searchable = ['message', 'source', 'level', 'requestId', 'requestMethod', 'requestPath',
+        'application', 'environment', 'logger', 'actionId', 'actionName', 'machineName', 'exception'];
 
-    let html = '';
-    for (const key of propertyOrder) {
-        let value = props[key];
-
-        // 将 level 数字转换为字符串
-        if (key === 'level' && typeof value === 'number') {
-            value = ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'][value] || 'Unknown';
-        }
-
-        const exists = value !== null && value !== undefined && value !== '';
-        const displayValue = value === null || value === undefined ? '' : String(value);
-
-        html += `
-            <tr>
-                <th>
-                    <span class="prop-status ${exists ? 'exists' : 'missing'}"
-                          ${exists ? `data-search-key="${escapeHtml(key)}"` : ''}
-                          title="${exists ? '点击搜索相同值' : ''}">${exists ? '✓' : '✗'}</span>
-                    ${escapeHtml(key)}
-                </th>
-                <td colspan="2">${escapeHtml(displayValue)}</td>
-            </tr>
-        `;
+    function row(key, value, canSearch) {
+        if (value === undefined || value === null || value === '') return '';
+        const text = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+        const name = escapeHtml(key);
+        const search = canSearch ? `<button class="prop-status" data-search-key="${name}"
+            aria-label="搜索相同的 ${name}" title="搜索相同值">✓</button>` : '';
+        const content = key === 'exception' || key === 'stackTrace'
+            ? `<pre class="stack-trace">${escapeHtml(text)}</pre>` : escapeHtml(text);
+        return `<tr><th scope="row">${search}${name}</th><td>${content}</td></tr>`;
     }
 
-    // 添加额外的 Properties
-    if (props.properties) {
-        for (const [key, value] of Object.entries(props.properties)) {
-            if (value !== null && value !== undefined) {
-                html += `
-                    <tr>
-                        <th>
-                            <span class="prop-status exists">✓</span>
-                            ${escapeHtml(key)}
-                        </th>
-                        <td>${escapeHtml(String(value))}</td>
-                    </tr>
-                `;
-            }
-        }
-    }
-
-    return html;
-}
-
-// 切换日志详情（点击展开，再次点击关闭）
-function toggleLogDetail(logItem) {
-    const isExpanded = logItem.classList.contains('show-detail');
-
-    // 关闭其他展开的项（不包括当前点击的）
-    document.querySelectorAll('.log-item.show-detail').forEach(item => {
-        if (item !== logItem) {
-            item.classList.remove('show-detail');
-        }
-    });
-
-    // 切换当前项的状态：如果已展开则关闭，未展开则展开
-    if (isExpanded) {
-        logItem.classList.remove('show-detail');
-    } else {
-        logItem.classList.add('show-detail');
-    }
+    // 默认异常文本已含堆栈，独立的堆栈只在没有重复时显示。
+    if (log.stackTrace && !log.exception?.includes(log.stackTrace)) fields.push('stackTrace');
+    const values = { ...log, level: levelName(log.level) };
+    return fields.map(key => row(key, values[key], searchable.includes(key))).join('') +
+        Object.entries(log.properties || {}).map(([key, value]) => row(key, value, false)).join('');
 }
 
 // 快捷搜索
@@ -375,14 +351,15 @@ function quickSearch(key, value) {
 function renderPagination(result) {
     const paginationEl = document.getElementById('logPagination');
 
+    const count = `<span class="page-info">共 <strong>${result.total}</strong> 条日志</span>`;
     if (result.totalPages <= 1) {
-        paginationEl.innerHTML = '';
+        paginationEl.innerHTML = count;
         return;
     }
 
     const pages = getPageNumbers(currentPage, result.totalPages);
-
     paginationEl.innerHTML = `
+        ${count}
         <button ${!result.hasPrevious ? 'disabled' : ''} onclick="goToPage(${currentPage - 1})">上一页</button>
         ${pages.map(p => {
             if (p === '...') {
@@ -391,7 +368,7 @@ function renderPagination(result) {
             return `<button class="page-number ${p === currentPage ? 'active' : ''}" onclick="goToPage(${p})">${p}</button>`;
         }).join('')}
         <button ${!result.hasNext ? 'disabled' : ''} onclick="goToPage(${currentPage + 1})">下一页</button>
-        <span class="page-info">共 ${result.total} 条</span>
+        <span class="mobile-page">${currentPage} / ${result.totalPages}</span>
     `;
 }
 
@@ -420,33 +397,13 @@ function getPageNumbers(current, total) {
         result.push(total);
     }
 
-    return result.filter((v, i, a) => a.indexOf(v) === i); // 去重
+    return result;
 }
 
 // 翻页
 function goToPage(page) {
     currentPage = page;
-    loadLogs();
-}
-
-// 加载追踪列表
-async function loadTraces() {
-    const listEl = document.getElementById('traceList');
-    listEl.innerHTML = '<div class="empty-state"><p>加载中...</p></div>';
-
-    try {
-        const params = new URLSearchParams();
-        if (currentFilters.startTime) params.append('startTime', new Date(currentFilters.startTime).toISOString());
-        if (currentFilters.endTime) params.append('endTime', new Date(currentFilters.endTime).toISOString());
-
-        const response = await fetch(`${API_BASE}/traces?${params}`);
-        const traces = await response.json();
-
-        renderTraceList(traces);
-    } catch (error) {
-        console.error('加载追踪失败:', error);
-        listEl.innerHTML = '<div class="empty-state"><p>加载失败</p></div>';
-    }
+    loadList();
 }
 
 // 渲染追踪列表
@@ -462,25 +419,20 @@ function renderTraceList(traces) {
         <table class="trace-table">
             <thead>
                 <tr>
-                    <th>RequestId</th>
-                    <th>日志数</th>
-                    <th>最早时间</th>
-                    <th>最晚时间</th>
-                    <th>耗时</th>
-                    <th>请求</th>
-                    <th>状态</th>
+                    <th>请求 ID</th><th>请求</th><th>状态</th><th>耗时</th>
+                    <th>日志数</th><th>开始时间</th><th>结束时间</th>
                 </tr>
             </thead>
             <tbody>
                 ${traces.map(trace => `
                     <tr class="${trace.hasError ? 'trace-row-has-error' : ''}">
-                        <td><code>${escapeHtml(trace.requestId)}</code></td>
-                        <td>${trace.logCount}</td>
-                        <td>${formatTimestamp(trace.firstTimestamp)}</td>
-                        <td>${formatTimestamp(trace.lastTimestamp)}</td>
-                        <td>${trace.duration.toFixed(0)}ms</td>
-                        <td>${escapeHtml(trace.requestMethod || '')} ${escapeHtml(trace.requestPath || '')}</td>
-                        <td class="${getStatusCodeClass(trace.responseStatusCode)}">${trace.responseStatusCode || '-'}</td>
+                        <td class="trace-id"><button title="查看追踪详情">${escapeHtml(trace.requestId)}</button></td>
+                        <td class="trace-path"><b>${escapeHtml(trace.requestMethod || '')}</b> ${escapeHtml(trace.requestPath || '—')}</td>
+                        <td class="trace-status"><span class="${getStatusCodeClass(trace.responseStatusCode)}">${trace.responseStatusCode || '—'}</span></td>
+                        <td class="trace-duration">${trace.duration.toFixed(0)} ms</td>
+                        <td class="trace-count">${trace.logCount}</td>
+                        <td class="trace-start">${formatTimestamp(trace.firstTimestamp)}</td>
+                        <td class="trace-end">${formatTimestamp(trace.lastTimestamp)}</td>
                     </tr>
                 `).join('')}
             </tbody>
@@ -516,62 +468,19 @@ async function viewTraceDetail(requestId) {
 
 // 显示追踪详情弹窗
 function showTraceModal(requestId, logs) {
-    const modal = document.getElementById('logDetailModal');
-    const bodyEl = document.getElementById('logDetailBody');
-    const titleEl = document.getElementById('modalTitle');
-
-    titleEl.textContent = `追踪详情 - ${requestId}`;
-
-    bodyEl.innerHTML = `
-        <div class="info-card">
-            <h4>追踪信息</h4>
-            <div class="info-grid">
-                <div class="info-item">
-                    <span class="info-label">RequestId:</span>
-                    <span class="info-value"><code>${escapeHtml(requestId)}</code></span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">日志数:</span>
-                    <span class="info-value">${logs.length}</span>
-                </div>
+    const body = document.getElementById('logDetailBody');
+    document.getElementById('modalTitle').textContent = `追踪详情 · ${requestId}`;
+    body.innerHTML = `
+        <div class="trace-summary">共 ${logs.length} 条日志</div>
+        ${logs.map(log => `
+            <div class="log-item ${getLogClass(log.level)}">
+                <div class="log-header">${renderLogFields(log)}</div>
             </div>
-        </div>
-        <div class="log-list">
-            ${logs.map(log => {
-                const levelStr = typeof log.level === 'number'
-                    ? ['trace', 'debug', 'information', 'warning', 'error', 'critical'][log.level] || 'unknown'
-                    : String(log.level).toLowerCase();
-                const levelDisplay = typeof log.level === 'number'
-                    ? ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'][log.level] || 'Unknown'
-                    : String(log.level);
-                return `
-                <div class="log-item ${getLogClass(log.level)}">
-                    <div class="log-header">
-                        <span class="log-time">${formatTimestamp(log.timestamp)}</span>
-                        <span class="log-level ${levelStr}">${levelDisplay}</span>
-                        <span class="log-message">${escapeHtml(log.message)}</span>
-                    </div>
-                </div>
-                `;
-            }).join('')}
-        </div>
+        `).join('')}
     `;
-
-    modal.classList.add('active');
+    modal.showModal();
+    body.scrollTop = 0;
 }
-
-// 关闭日志详情弹窗
-function closeLogDetail() {
-    document.getElementById('logDetailModal').classList.remove('active');
-    // 重置标题
-    document.getElementById('modalTitle').textContent = '日志详情';
-}
-
-// 初始化完成后添加弹窗事件监听
-document.addEventListener('DOMContentLoaded', () => {
-    // 点击弹窗外部关闭
-    document.getElementById('logDetailModal').querySelector('.modal-overlay').addEventListener('click', closeLogDetail);
-});
 
 // 工具函数
 
@@ -590,24 +499,12 @@ function renderEmptyState(message, svgPath) {
 // 设置刷新按钮加载状态
 function setRefreshButtonLoading(loading) {
     const btn = document.getElementById('btnRefresh');
-    if (loading) {
-        btn.classList.add('loading');
-        btn.disabled = true;
-    } else {
-        btn.classList.remove('loading');
-        btn.disabled = false;
-    }
+    btn.classList.toggle('loading', loading);
+    btn.disabled = loading;
 }
 
 function getLogClass(level) {
-    if (!level) return '';
-
-    // 如果是数字（LogLevel 枚举），转换为字符串
-    const levelStr = typeof level === 'number'
-        ? ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'][level] || ''
-        : String(level);
-
-    const levelLower = levelStr.toLowerCase();
+    const levelLower = levelName(level).toLowerCase();
     if (levelLower === 'error' || levelLower === 'fatal' || levelLower === 'critical') return 'error';
     if (levelLower === 'warn' || levelLower === 'warning') return 'warn';
     return '';

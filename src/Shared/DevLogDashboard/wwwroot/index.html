@@ -3,119 +3,105 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#409EFF">
+    <meta name="theme-color" content="#142436">
     <title>DevLogDashboard</title>
-    <link rel="stylesheet" href="./styles.css?v=8">
+    <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
     <div id="app">
-        <!-- 顶部导航 -->
         <header class="header">
-            <div class="header-left">
-                <nav class="tabs" role="tablist">
-                    <a href="#" class="tab active" data-tab="logs" role="tab" aria-selected="true" aria-controls="panelLogs">Logs</a>
-                    <a href="#" class="tab" data-tab="traces" role="tab" aria-selected="false" aria-controls="panelTraces">Traces</a>
-                </nav>
+            <div class="brand">
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                    <rect width="32" height="32" rx="8" fill="#56e0c2" stroke="none"/>
+                    <path d="m7 10 6 6-6 6m9 0h9" stroke="#142436" stroke-width="2.6"/>
+                </svg>
+                <span>DevLog<span class="brand-suffix">Dashboard</span></span>
             </div>
+            <nav class="tabs" role="tablist" aria-label="日志视图">
+                <button id="logsTab" class="tab active" data-tab="logs" role="tab" aria-selected="true" aria-controls="panelLogs">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5"/></svg>
+                    日志列表
+                </button>
+                <button id="tracesTab" class="tab" data-tab="traces" role="tab" aria-selected="false" tabindex="-1" aria-controls="panelTraces">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8v8m0-2h8a4 4 0 0 0 4-4"/></svg>
+                    请求追踪
+                </button>
+            </nav>
             <div class="header-right">
-                <button class="btn-icon" id="btnRefresh" title="刷新" aria-label="刷新日志">
-                    <svg class="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M23 4v6h-6M1 20v-6h6"/>
-                        <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
-                    </svg>
+                <span id="lastUpdated"></span>
+                <button id="btnRefresh" title="刷新 (Ctrl+R)" aria-label="刷新当前列表">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5M20 10a8 8 0 0 0-14-4M4 14a8 8 0 0 0 14 4"/></svg>
+                    <span>刷新</span>
                 </button>
             </div>
         </header>
 
-        <!-- 搜索栏 -->
-        <div class="search-bar">
-            <div class="search-input-wrapper">
-                <input type="text" id="searchInput" class="search-input"
-                       placeholder="搜索：输入关键词或 message=&quot;xxx&quot;、requestId=&quot;xxx&quot; 等">
-                <button class="btn-search" id="btnSearch" aria-label="搜索">
-                    <svg class="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="11" cy="11" r="8"/>
-                        <path d="m21 21-4.35-4.35"/>
-                    </svg>
-                </button>
-            </div>
-        </div>
-
-        <!-- 筛选工具栏 -->
-        <div class="filter-bar">
-            <select id="ddlLevel" class="select">
-                <option value="">All Levels</option>
-                <option value="Trace">Trace</option>
-                <option value="Debug">Debug</option>
-                <option value="Information">Information</option>
-                <option value="Warning">Warning</option>
-                <option value="Error">Error</option>
-                <option value="Critical">Critical</option>
-            </select>
-            <div class="date-range">
-                <div class="date-quick-select">
-                    <button class="btn-quick-date" data-minutes="1">最近 1 分钟</button>
-                    <button class="btn-quick-date" data-minutes="30">最近 30 分钟</button>
-                    <button class="btn-quick-date" data-hours="1">最近 1 小时</button>
-                    <button class="btn-quick-date" data-hours="12">最近 12 小时</button>
-                </div>
-                <input type="datetime-local" id="txtStartTime" class="date-input">
-                <span class="date-separator">~</span>
-                <input type="datetime-local" id="txtEndTime" class="date-input">
-                <button class="btn-date" id="btnDateRange" aria-label="按日期范围搜索">
-                    <svg class="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="11" cy="11" r="8"/>
-                        <path d="m21 21-4.35-4.35"/>
-                    </svg>
-                </button>
-            </div>
-        </div>
-
-        <div id="queueAlert" class="status-banner" hidden></div>
-
-        <!-- 主内容区 -->
-        <main class="main-content" role="main">
-            <!-- Logs 面板 -->
-            <div id="panelLogs" class="panel active" role="tabpanel">
-                <div id="logList" class="log-list">
-                    <div class="empty-state">
-                        <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                            <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" stroke-width="2"/>
-                        </svg>
-                        <p>没有相关日志</p>
+        <div id="queueAlert" class="status-banner" role="status" hidden></div>
+        <main class="workspace">
+            <div class="toolbar">
+                <div class="log-filters" id="logFilters">
+                    <div class="search-box" role="search">
+                        <input type="search" id="searchInput" placeholder="关键词或表达式" title='例如 requestId="…"' aria-label="搜索日志">
+                        <button id="btnSearch" class="primary" aria-label="搜索日志">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                            <span>搜索</span>
+                        </button>
                     </div>
+                    <select id="ddlLevel" aria-label="最低日志级别" title="显示所选级别及以上的日志">
+                        <option value="">全部级别</option>
+                        <option value="Trace">Trace</option>
+                        <option value="Debug">Debug</option>
+                        <option value="Information">Information</option>
+                        <option value="Warning">Warning</option>
+                        <option value="Error">Error</option>
+                        <option value="Critical">Critical</option>
+                    </select>
                 </div>
-                <div id="logPagination" class="pagination"></div>
+                <span id="traceCount" role="status" hidden></span>
+                <div class="date-range">
+                    <div class="presets" role="group" aria-label="最近时间范围">
+                        <button class="btn-quick-date" data-minutes="1" aria-pressed="false">1 分钟</button>
+                        <button class="btn-quick-date" data-minutes="30" aria-pressed="false">30 分钟</button>
+                        <button class="btn-quick-date" data-hours="1" aria-pressed="false">1 小时</button>
+                        <button class="btn-quick-date" data-hours="12" aria-pressed="false">12 小时</button>
+                    </div>
+                    <details id="datePicker">
+                        <summary>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>
+                            <span id="rangeLabel">时间范围</span>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </summary>
+                        <div class="date-panel">
+                            <label>开始时间<input type="datetime-local" id="txtStartTime"></label>
+                            <label>结束时间<input type="datetime-local" id="txtEndTime"></label>
+                            <button id="btnDateRange" class="primary">应用时间范围</button>
+                        </div>
+                    </details>
+                </div>
             </div>
 
-            <!-- Traces 面板 -->
-            <div id="panelTraces" class="panel" role="tabpanel">
-                <div id="traceList" class="trace-list">
-                    <div class="empty-state">
-                        <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                            <path d="M13 10V3L4 14h7v7l9-11h-7z" stroke-width="2"/>
-                        </svg>
-                        <p>没有追踪记录</p>
-                    </div>
+            <section id="panelLogs" class="panel active" role="tabpanel" aria-labelledby="logsTab">
+                <div class="log-columns" aria-hidden="true">
+                    <span>时间 ↓</span><span>级别</span><span>消息</span><span>来源</span>
                 </div>
-            </div>
+                <div id="logList" class="log-list"></div>
+                <nav id="logPagination" class="pagination" aria-label="日志分页"></nav>
+            </section>
+            <section id="panelTraces" class="panel" role="tabpanel" aria-labelledby="tracesTab">
+                <div id="traceList" class="trace-list"></div>
+            </section>
         </main>
     </div>
 
-    <!-- 日志详情弹窗 -->
-    <div id="logDetailModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-        <div class="modal-overlay"></div>
-        <div class="modal-content">
-            <div class="modal-header">
-                <h3 id="modalTitle">日志详情</h3>
-                <button class="btn-close" onclick="closeLogDetail()" aria-label="关闭">&times;</button>
-            </div>
-            <div class="modal-body" id="logDetailBody">
-                <!-- 详情内容动态填充 -->
-            </div>
+    <dialog id="logDetailModal" class="modal" aria-labelledby="modalTitle">
+        <div class="modal-header">
+            <h3 id="modalTitle">追踪详情</h3>
+            <button class="btn-close" aria-label="关闭">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
         </div>
-    </div>
-
-    <script src="./app.js?v=24"></script>
+        <div class="modal-body" id="logDetailBody"></div>
+    </dialog>
+    <script src="./app.js"></script>
 </body>
 </html>
