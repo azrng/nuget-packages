@@ -42,14 +42,14 @@ public class BaseOperatorController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<string> OrderAsync()
+    public async Task<string> OrderAsync([FromServices] IUnitOfWorkFactory<OpenDbContext> factory,
+                                         CancellationToken cancellationToken)
     {
-        {
-            var query = _userRep.EntitiesNoTacking.OrderBy(new SortContent("CreateTime", SortEnum.Desc));
-            var sql = query.ToQueryString();
-            Console.WriteLine(sql);
-            var list = await query.ToListAsync();
-        }
+        // 服务端 Blazor 组件可同样在每次操作内创建并释放工作单元。
+        await using var work = await factory.CreateAsync(cancellationToken);
+        var query = work.GetRepository<User>().EntitiesNoTacking.OrderBy(new SortContent("CreateTime", SortEnum.Desc));
+        Console.WriteLine(query.ToQueryString());
+        await query.ToListAsync(cancellationToken);
         return "success";
     }
 

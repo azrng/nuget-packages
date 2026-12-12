@@ -19,7 +19,8 @@ builder.Services.AddSwaggerGen();
 
 var migrationsAssembly = typeof(Program).GetTypeInfo().Assembly.GetName().Name;
 var conn = builder.Configuration["Conn"];
-builder.Services.AddEntityFramework<OpenDbContext>(config =>
+// 工厂同时提供请求作用域上下文和按操作独立的工作单元。
+builder.Services.AddEntityFrameworkFactory<OpenDbContext>(config =>
        {
            config.ConnectionString = conn;
            config.UseOldUpdateColumn = true;
@@ -28,7 +29,7 @@ builder.Services.AddEntityFramework<OpenDbContext>(config =>
        {
            x.MigrationsAssembly(migrationsAssembly);
        })
-       .AddUnitOfWork<OpenDbContext>();
+       .AddBlazorUnitOfWork<OpenDbContext>();
 
 // // 添加业务数据库
 // builder.Services.AddDbContext<OpenDbContext>((provider, options) =>

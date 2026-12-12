@@ -139,7 +139,12 @@
   <Folder Name="/Test/DataBase/EfCore/">
     <Project Path="test\Azrng.EFCore.AutoAudit.Test\Azrng.EFCore.AutoAudit.Test.csproj" />
     <Project Path="test\Common.Db.Core.Test\Common.Db.Core.Test.csproj" />
+    <Project Path="test\Common.EFCore.Test\Common.EFCore.Test.csproj" />
+    <Project Path="test\Common.EFCore.InMemory.Test\Common.EFCore.InMemory.Test.csproj" />
+    <Project Path="test\Common.EFCore.MySQL.Test\Common.EFCore.MySQL.Test.csproj" />
     <Project Path="test\Common.EFCore.PostgreSql.Test\Common.EFCore.PostgreSql.Test.csproj" />
+    <Project Path="test\Common.EFCore.SQLite.Test\Common.EFCore.SQLite.Test.csproj" />
+    <Project Path="test\Common.EFCore.SQLServer.Test\Common.EFCore.SQLServer.Test.csproj" />
   </Folder>
   <Folder Name="/Test/DistributeLock/">
     <Project Path="test\Azrng.DistributeLock.InMemory.Test\Azrng.DistributeLock.InMemory.Test.csproj" />

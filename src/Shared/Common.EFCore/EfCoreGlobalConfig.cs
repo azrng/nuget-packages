@@ -8,19 +8,12 @@ namespace Azrng.EFCore
     public static class EfCoreGlobalConfig
     {
         /// <summary>
-        /// 数据库类型
+        /// 最后注册的数据库类型，仅供兼容旧代码。多上下文场景使用各自的模型配置。
         /// </summary>
-        public static DatabaseType DbType { get; private set; }
+        public static DatabaseType DbType { get; internal set; }
 
-        /// <summary>
-        /// 表对应的模式
-        /// </summary>
-        internal static string Schema { get; private set; }
-
-        /// <summary>
-        /// 使用老的更新列
-        /// </summary>
-        internal static bool UseOldUpdateColumn { get; private set; }
+        // 手动设置的默认映射仅用于未使用提供程序扩展注册的上下文。
+        internal static ModelOptions Defaults { get; private set; } = new(default, false, null, null);
 
         /// <summary>
         /// 老的创建人
@@ -46,9 +39,8 @@ namespace Azrng.EFCore
         public static void SetConfig(DatabaseType databaseType, bool useOldUpdateColumn, string schema = "")
         {
             DbType = databaseType;
-            UseOldUpdateColumn = useOldUpdateColumn;
-            if (databaseType == DatabaseType.PostgresSql && !string.IsNullOrWhiteSpace(schema))
-                Schema = schema;
+            Defaults = new ModelOptions(databaseType, useOldUpdateColumn,
+                databaseType == DatabaseType.PostgresSql ? schema : null, null);
         }
     }
 }

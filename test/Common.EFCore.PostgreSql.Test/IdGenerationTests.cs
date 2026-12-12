@@ -29,7 +29,7 @@ public class IdGenerationTests
 
         services.AddEntityFramework<TestDbContext>(options =>
         {
-            options.ConnectionString = "Host=localhost;Username=test;Password=test;Database=test";
+            options.ConnectionString = "Host=localhost;Database=unused";
             options.WorkId = workerId;
         });
 
@@ -44,7 +44,7 @@ public class IdGenerationTests
 
         services.AddEntityFrameworkFactory<TestDbContext>(options =>
         {
-            options.ConnectionString = "Host=localhost;Username=test;Password=test;Database=test";
+            options.ConnectionString = "Host=localhost;Database=unused";
             options.WorkId = workerId;
         });
 
@@ -81,7 +81,7 @@ public class IdGenerationTests
 
         var action = () => services.AddEntityFramework<TestDbContext>(options =>
         {
-            options.ConnectionString = "Host=localhost;Username=test;Password=test;Database=test";
+            options.ConnectionString = "Host=localhost;Database=unused";
             options.WorkId = 1024;
         });
 

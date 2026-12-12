@@ -11,7 +11,7 @@ namespace Common.EFCore.PostgreSql.Test;
 /// </summary>
 public class SqlExecutionTest
 {
-    private const string ConnectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+    private static string ConnectionStr => PostgresFactAttribute.Connection;
 
     private static ServiceProvider BuildProvider()
     {
@@ -28,7 +28,7 @@ public class SqlExecutionTest
     /// <summary>
     /// 连接被事务打开后执行原生 SQL，应复用连接而不是重复 Open 抛异常
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ExecuteScalar_InsideTransactionScope_ReusesOpenConnection()
     {
         await using var provider = BuildProvider();
@@ -47,7 +47,7 @@ public class SqlExecutionTest
     /// <summary>
     /// DbParameter 参数应正确绑定
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ExecuteScalar_WithDbParameter_BindsCorrectly()
     {
         await using var provider = BuildProvider();
@@ -64,7 +64,7 @@ public class SqlExecutionTest
     /// <summary>
     /// 传入非 DbParameter 的原始值应抛出清晰的参数异常，而不是依赖 provider 抛 InvalidCastException
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ExecuteScalar_WithRawValueParameter_ThrowsArgumentException()
     {
         await using var provider = BuildProvider();
@@ -79,7 +79,7 @@ public class SqlExecutionTest
     /// <summary>
     /// ExecuteSqlCommand 带 DbParameter 执行并返回受影响行数；执行路径完整走命令释放逻辑
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ExecuteSqlCommand_WithDbParameter_ReturnsAffectedRows()
     {
         await using var provider = BuildProvider();

@@ -15,7 +15,7 @@ public class ProviderLoggingTests
         services.AddSingleton<ILoggerFactory>(loggerFactory);
         services.AddEntityFramework<TestDbContext>(options =>
         {
-            options.ConnectionString = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+            options.ConnectionString = "Host=localhost;Database=unused";
             options.Schema = "public";
         });
 
@@ -36,7 +36,7 @@ public class ProviderLoggingTests
         services.AddSingleton<ILoggerFactory>(loggerFactory);
         services.AddEntityFrameworkFactory<TestDbContext>(options =>
         {
-            options.ConnectionString = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+            options.ConnectionString = "Host=localhost;Database=unused";
             options.Schema = "public";
         });
 

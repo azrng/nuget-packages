@@ -53,8 +53,6 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.MySql, config.UseOldUpdateColumn, config.Schema);
-
             // AutoDetect 会连接数据库探测版本，放在 lambda 外只执行一次，
             // 避免每次创建 DbContext 都产生一次额外连接往返
             var serverVersion = ServerVersion.AutoDetect(config.ConnectionString);
@@ -62,6 +60,11 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddDbContext<T>((provider, options) =>
             {
                 options.UseMySql(config.ConnectionString, serverVersion, builder);
+
+#if NET6_0
+                options.UseBatchEF_MySQLPomelo();
+#endif
+                ModelOptions.Configure(options, DatabaseType.MySql, config.UseOldUpdateColumn, config.Schema, typeof(MySQLRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -76,7 +79,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(MySQLRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(MySQLRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.MySql;
+            services.AddUnitOfWork<T>();
 
             return services;
         }
@@ -102,8 +106,6 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.MySql, config.UseOldUpdateColumn, config.Schema);
-
             // AutoDetect 会连接数据库探测版本，放在 lambda 外只执行一次，
             // 避免每次创建 DbContext 都产生一次额外连接往返
             var serverVersion = ServerVersion.AutoDetect(config.ConnectionString);
@@ -111,6 +113,11 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddDbContextFactory<T>((provider, options) =>
             {
                 options.UseMySql(config.ConnectionString, serverVersion, builder);
+
+#if NET6_0
+                options.UseBatchEF_MySQLPomelo();
+#endif
+                ModelOptions.Configure(options, DatabaseType.MySql, config.UseOldUpdateColumn, config.Schema, typeof(MySQLRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -125,7 +132,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(MySQLRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(MySQLRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.MySql;
+            services.AddUnitOfWork<T>();
 
             return services;
         }

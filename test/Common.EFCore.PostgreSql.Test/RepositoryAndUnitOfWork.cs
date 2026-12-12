@@ -10,10 +10,10 @@ public class RepositoryAndUnitOfWork
     /// <summary>
     /// 单个上下文使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task SingleDbContextAdd()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -42,10 +42,10 @@ public class RepositoryAndUnitOfWork
     /// <summary>
     /// 指定上下文添加
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task SpecifyDbContextAdd()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -81,10 +81,10 @@ public class RepositoryAndUnitOfWork
     /// <summary>
     /// 单个上下文使用指定上下文的工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task SingleDbContextGetRepository()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -115,11 +115,11 @@ public class RepositoryAndUnitOfWork
     /// <summary>
     /// 多个上下文并且使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact(true)]
     public async Task MultiContextUseUnitOfWorkGetResp()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
-        var connection2Str = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test2;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
+        var connection2Str = PostgresFactAttribute.SecondConnection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -173,11 +173,11 @@ public class RepositoryAndUnitOfWork
     /// <summary>
     /// 多个上下文并且使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact(true)]
     public async Task MultiContextUseUnitOfWork()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
-        var connection2Str = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test2;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
+        var connection2Str = PostgresFactAttribute.SecondConnection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {

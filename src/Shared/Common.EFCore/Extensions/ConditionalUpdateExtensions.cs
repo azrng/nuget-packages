@@ -30,7 +30,7 @@ namespace Azrng.EFCore.Extensions
             if (!condition)
                 return updateSettersBuilder;
 
-            updateSettersBuilder.SetProperty(propertyExpression, Expression.Constant(valueExpression, typeof(TProperty)));
+            updateSettersBuilder.SetProperty(propertyExpression, valueExpression);
             return updateSettersBuilder;
         }
 
@@ -50,7 +50,7 @@ namespace Azrng.EFCore.Extensions
             if (valueExpression.IsNullOrWhiteSpace())
                 return updateSettersBuilder;
 
-            updateSettersBuilder.SetProperty(propertyExpression, Expression.Constant(valueExpression, typeof(string)));
+            updateSettersBuilder.SetProperty(propertyExpression, valueExpression);
             return updateSettersBuilder;
         }
 
@@ -72,7 +72,7 @@ namespace Azrng.EFCore.Extensions
             if (valueExpression is null)
                 return updateSettersBuilder;
 
-            updateSettersBuilder.SetProperty(propertyExpression, Expression.Constant(valueExpression, typeof(TProperty)));
+            updateSettersBuilder.SetProperty(propertyExpression, valueExpression);
             return updateSettersBuilder;
         }
 
@@ -95,7 +95,7 @@ namespace Azrng.EFCore.Extensions
             if (!condition(valueExpression))
                 return updateSettersBuilder;
 
-            updateSettersBuilder.SetProperty(propertyExpression, Expression.Constant(valueExpression, typeof(TProperty)));
+            updateSettersBuilder.SetProperty(propertyExpression, valueExpression);
             return updateSettersBuilder;
         }
     }

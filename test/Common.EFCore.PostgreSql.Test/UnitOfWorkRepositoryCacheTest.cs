@@ -10,7 +10,7 @@ namespace Common.EFCore.PostgreSql.Test;
 /// </summary>
 public class UnitOfWorkRepositoryCacheTest
 {
-    private const string ConnectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+    private static string ConnectionStr => PostgresFactAttribute.Connection;
 
     private static ServiceProvider BuildProvider()
     {
@@ -27,7 +27,7 @@ public class UnitOfWorkRepositoryCacheTest
     /// <summary>
     /// 前一个 Scope 结束后，新 Scope 通过工作单元获取的仓储必须绑定新的 DbContext 并可正常查询
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task GetRepository_AcrossScopes_WorkAfterPreviousScopeDisposed()
     {
         await using var provider = BuildProvider();
@@ -52,7 +52,7 @@ public class UnitOfWorkRepositoryCacheTest
     /// <summary>
     /// 同一工作单元内多次获取同一实体的仓储，应命中缓存返回同一实例
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public void GetRepository_SameUnitOfWork_ReturnsSameInstance()
     {
         using var provider = BuildProvider();
@@ -65,7 +65,7 @@ public class UnitOfWorkRepositoryCacheTest
     /// <summary>
     /// 两个并存 Scope 并发使用各自的仓储互不干扰
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task GetRepository_ConcurrentScopes_Isolated()
     {
         await using var provider = BuildProvider();

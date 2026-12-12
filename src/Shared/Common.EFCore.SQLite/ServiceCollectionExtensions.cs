@@ -53,11 +53,14 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.Sqlite, config.UseOldUpdateColumn, config.Schema);
-
             services.AddDbContext<T>((provider, options) =>
             {
                 options.UseSqlite(config.ConnectionString, builder);
+
+#if NET6_0
+                options.UseBatchEF_Sqlite();
+#endif
+                ModelOptions.Configure(options, DatabaseType.Sqlite, config.UseOldUpdateColumn, config.Schema, typeof(SqliteRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -72,7 +75,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(SqliteRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(SqliteRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.Sqlite;
+            services.AddUnitOfWork<T>();
 
             return services;
         }
@@ -98,11 +102,14 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.Sqlite, config.UseOldUpdateColumn, config.Schema);
-
             services.AddDbContextFactory<T>((provider, options) =>
             {
                 options.UseSqlite(config.ConnectionString, builder);
+
+#if NET6_0
+                options.UseBatchEF_Sqlite();
+#endif
+                ModelOptions.Configure(options, DatabaseType.Sqlite, config.UseOldUpdateColumn, config.Schema, typeof(SqliteRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -117,7 +124,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(SqliteRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(SqliteRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.Sqlite;
+            services.AddUnitOfWork<T>();
 
             return services;
         }

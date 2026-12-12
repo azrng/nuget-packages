@@ -26,25 +26,26 @@ namespace Azrng.EFCore.EntityTypeConfigurations
         public override void Configure(EntityTypeBuilder<T> builder)
         {
             base.Configure(builder);
+            var options = ModelOptions.For(builder.Metadata.Model);
             builder.Property(x => x.Creator)
                    .IsRequired()
                    .HasMaxLength(50)
                    .HasDefaultValue(string.Empty)
-                   .HasCustomerColumnName(EfCoreGlobalConfig.UseOldUpdateColumn ? EfCoreGlobalConfig.OldCreator : string.Empty)
+                   .HasCustomerColumnName(options.UseOldUpdateColumn ? EfCoreGlobalConfig.OldCreator : string.Empty)
                    .HasComment("创建人");
             builder.Property(x => x.CreateTime)
-                   .IsUnTimeZoneDateTime(EfCoreGlobalConfig.DbType == DatabaseType.PostgresSql)
+                   .IsUnTimeZoneDateTime(options.DbType == DatabaseType.PostgresSql)
                    .IsRequired()
                    .HasComment("创建时间");
             builder.Property(x => x.Updater)
                    .IsRequired()
                    .HasMaxLength(50)
                    .HasDefaultValue(string.Empty)
-                   .HasCustomerColumnName(EfCoreGlobalConfig.UseOldUpdateColumn ? EfCoreGlobalConfig.OldUpdater : string.Empty)
+                   .HasCustomerColumnName(options.UseOldUpdateColumn ? EfCoreGlobalConfig.OldUpdater : string.Empty)
                    .HasComment("最后修改人");
             builder.Property(x => x.UpdateTime)
-                   .IsUnTimeZoneDateTime(EfCoreGlobalConfig.DbType == DatabaseType.PostgresSql)
-                   .HasCustomerColumnName(EfCoreGlobalConfig.UseOldUpdateColumn ? EfCoreGlobalConfig.OldUpdateTime : string.Empty)
+                   .IsUnTimeZoneDateTime(options.DbType == DatabaseType.PostgresSql)
+                   .HasCustomerColumnName(options.UseOldUpdateColumn ? EfCoreGlobalConfig.OldUpdateTime : string.Empty)
                    .HasComment("最后修改时间");
         }
     }

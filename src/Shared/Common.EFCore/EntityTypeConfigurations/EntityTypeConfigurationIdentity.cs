@@ -27,9 +27,10 @@ namespace Azrng.EFCore.EntityTypeConfigurations
         public virtual void Configure(EntityTypeBuilder<T> builder)
         {
             var genericType = typeof(T);
-            if (EfCoreGlobalConfig.DbType == DatabaseType.PostgresSql && !string.IsNullOrWhiteSpace(EfCoreGlobalConfig.Schema))
+            var options = ModelOptions.For(builder.Metadata.Model);
+            if (options.DbType == DatabaseType.PostgresSql && !string.IsNullOrWhiteSpace(options.Schema))
             {
-                builder.ToTable(genericType.Name.ToLowerInvariant(), EfCoreGlobalConfig.Schema);
+                builder.ToTable(genericType.Name.ToLowerInvariant(), options.Schema);
             }
             else
             {

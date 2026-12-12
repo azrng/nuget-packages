@@ -9,8 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
-#if NET7_0_OR_GREATER
-#endif
+using System.Runtime.CompilerServices;
 
 namespace Azrng.EFCore
 {
@@ -21,6 +20,10 @@ namespace Azrng.EFCore
     public class BaseRepository<TEntity> : IBaseRepository<TEntity> where TEntity : IEntity
     {
         protected readonly DbContext _dbContext;
+
+        // 批量命令绕过跟踪器。只标记当时已跟踪的实例，按主键再次读取时再刷新，
+        // 不清空整个上下文，也不丢弃用户正在编辑的字段。
+        private static readonly ConditionalWeakTable<TEntity, object> RefreshOnRead = new();
 
         public BaseRepository(DbContext dbContext)
         {
@@ -41,7 +44,18 @@ namespace Azrng.EFCore
 
         public virtual async Task<TEntity> GetByIdAsync(object id)
         {
-            return await _dbContext.Set<TEntity>().FindAsync(id).ConfigureAwait(false);
+            var entity = await _dbContext.Set<TEntity>().FindAsync(id).ConfigureAwait(false);
+            if (entity == null || !RefreshOnRead.TryGetValue(entity, out _))
+                return entity;
+
+            var entry = _dbContext.Entry(entity);
+            if (entry.State == EntityState.Unchanged)
+            {
+                await entry.ReloadAsync().ConfigureAwait(false);
+                RefreshOnRead.Remove(entity);
+            }
+
+            return entry.State == EntityState.Detached ? null : entity;
         }
 
         public virtual async Task<TEntity> GetAsync(Expression<Func<TEntity, bool>> expression, bool isTracking = false)
@@ -58,7 +72,11 @@ namespace Azrng.EFCore
         public virtual async Task<GetQueryPageResult<T>> GetPageListAsync<T>(IQueryable<T> query, GetPageSortRequest vm)
             where T : IEntity
         {
-            var result = await query.PagedBy(vm, out var total).ToListAsync().ConfigureAwait(false);
+            ArgumentNullException.ThrowIfNull(vm);
+            var total = await query.LongCountAsync().ConfigureAwait(false);
+            if (vm.SortContents is { Length: > 0 })
+                query = query.OrderBy(vm.SortContents);
+            var result = await query.PagedBy(vm).ToListAsync().ConfigureAwait(false);
             return new GetQueryPageResult<T>(result, new GetQueryPageResult(vm, total));
         }
 
@@ -119,14 +137,39 @@ namespace Azrng.EFCore
         public async Task<int> UpdateAsync(Expression<Func<TEntity, bool>> predict,
             Expression<Func<SetPropertyCalls<TEntity>, SetPropertyCalls<TEntity>>> setPropertyCalls)
         {
-            return await _dbContext.Set<TEntity>().Where(predict).ExecuteUpdateAsync(setPropertyCalls)
-                .ConfigureAwait(false);
+            var query = Entities.Where(predict);
+            var affected = IsInMemory
+                ? await MemoryBatch.UpdateAsync(_dbContext, query, setPropertyCalls).ConfigureAwait(false)
+                : await query.ExecuteUpdateAsync(setPropertyCalls).ConfigureAwait(false);
+            return MarkForRefresh(affected);
         }
 #elif NET10_0_OR_GREATER
         public async Task<int> UpdateAsync(Expression<Func<TEntity, bool>> predict, Action<UpdateSettersBuilder<TEntity>> setPropertyCalls)
         {
-            return await _dbContext.Set<TEntity>().Where(predict).ExecuteUpdateAsync(setPropertyCalls)
-                .ConfigureAwait(false);
+            ArgumentNullException.ThrowIfNull(setPropertyCalls);
+            var query = Entities.Where(predict);
+            if (IsInMemory)
+                return MarkForRefresh(await MemoryBatch.UpdateAsync(_dbContext, query, setPropertyCalls).ConfigureAwait(false));
+
+            try
+            {
+                var affected = await query.ExecuteUpdateAsync(builder =>
+                {
+                    setPropertyCalls(builder);
+                    // 仅执行一次调用方委托，避免重复计算值或触发副作用。
+                    if (builder.BuildSettersExpression().Expressions.Count == 0)
+                        throw new EmptyUpdateException();
+                }).ConfigureAwait(false);
+                return MarkForRefresh(affected);
+            }
+            catch (EmptyUpdateException)
+            {
+                return 0;
+            }
+        }
+
+        private sealed class EmptyUpdateException : Exception
+        {
         }
 #endif
 
@@ -159,12 +202,29 @@ namespace Azrng.EFCore
 
         public virtual async Task<int> DeleteAsync(Expression<Func<TEntity, bool>> expression)
         {
-            var entities = await _dbContext.Set<TEntity>().Where(expression).ToListAsync();
-            if (entities.Count == 0)
-                return 0;
+            var query = Entities.Where(expression);
+#if NET7_0_OR_GREATER
+            if (!IsInMemory)
+                return MarkForRefresh(await query.ExecuteDeleteAsync().ConfigureAwait(false));
+#endif
+            // .NET 6 的关系型仓储已重写此方法。直接构造基础仓储时也不能提交其他改动。
+            return MarkForRefresh(await IsolatedChanges.DeleteAsync(_dbContext, query).ConfigureAwait(false));
+        }
 
-            _dbContext.Set<TEntity>().RemoveRange(entities);
-            return await _dbContext.SaveChangesAsync().ConfigureAwait(false);
+#if NET7_0_OR_GREATER
+        // 基础包不依赖 InMemory 程序集，其他提供程序均使用自己的原生批量命令。
+        private bool IsInMemory => _dbContext.Database.ProviderName == "Microsoft.EntityFrameworkCore.InMemory";
+#endif
+
+        internal int MarkForRefresh(int affected)
+        {
+            if (affected == 0) return 0;
+            foreach (var entry in _dbContext.ChangeTracker.Entries<TEntity>())
+            {
+                if (entry.State == EntityState.Unchanged)
+                    RefreshOnRead.GetOrCreateValue(entry.Entity);
+            }
+            return affected;
         }
 
         #endregion

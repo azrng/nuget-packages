@@ -12,27 +12,30 @@ using System.Data;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-#if NET7_0_OR_GREATER
-#endif
 
 namespace Azrng.EFCore
 {
     /// <summary>
     /// 工作单元
     /// </summary>
-    public class UnitOfWork<TContext> : IUnitOfWork, IUnitOfWork<TContext>, IDisposable where TContext : DbContext
+    public class UnitOfWork<TContext> : IUnitOfWork, IUnitOfWork<TContext>, IDisposable, IAsyncDisposable where TContext : DbContext
     {
         private readonly TContext _context;
+        private bool _ownsContext;
         private readonly ILogger<UnitOfWork<TContext>> _logger;
 
         /// <summary>
         /// 仓储缓存。仓储持有 scoped 的 DbContext，生命周期必须与本工作单元一致，
         /// 因此只缓存在实例内，不能放静态字典（否则跨 Scope 复用已释放的上下文）
         /// </summary>
-        private readonly ConcurrentDictionary<string, object> _repositories = new ConcurrentDictionary<string, object>();
+        private readonly ConcurrentDictionary<Type, object> _repositories = new();
 
         public UnitOfWork(TContext context, ILogger<UnitOfWork<TContext>> logger)
+            : this(context, logger, ownsContext: false) { }
+
+        internal UnitOfWork(TContext context, ILogger<UnitOfWork<TContext>> logger, bool ownsContext)
         {
+            _ownsContext = ownsContext;
             _context = context ?? throw new ArgumentNullException(nameof(context));
             _logger = logger;
         }
@@ -50,14 +53,13 @@ namespace Azrng.EFCore
 
         public IBaseRepository<TEntity> GetRepository<TEntity>() where TEntity : IEntity
         {
-            var key = _context.GetType().FullName + "." + typeof(TEntity).FullName;
-            return (IBaseRepository<TEntity>)_repositories.GetOrAdd(key,
-                _ => new BaseRepository<TEntity>(DbContext));
+            return (IBaseRepository<TEntity>)_repositories.GetOrAdd(typeof(TEntity),
+                _ => RepositoryFactory.GenerateRepository<TEntity>(DbContext));
         }
 
         public int SaveChanges() => _context.SaveChanges();
 
-        public async Task<int> SaveChangesAsync(CancellationToken cancellationToken) => await _context.SaveChangesAsync(cancellationToken);
+        public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => await _context.SaveChangesAsync(cancellationToken);
 
         public void CommitTransaction(Action action, IsolationLevel isolationLevel = IsolationLevel.Unspecified)
         {
@@ -187,9 +189,24 @@ namespace Azrng.EFCore
             }
         }
 
+        /// <summary>
+        /// 释放工厂创建的上下文。由依赖注入作用域提供的上下文仍由作用域管理。
+        /// </summary>
         public void Dispose()
         {
-            // DbContext 与仓储的生命周期均由 DI Scope 管理，这里无需清理全局状态
+            if (!_ownsContext) return;
+            _ownsContext = false;
+            _context.Dispose();
+        }
+
+        /// <summary>
+        /// 异步释放工厂创建的上下文，不会自动保存更改。
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            if (!_ownsContext) return default;
+            _ownsContext = false;
+            return _context.DisposeAsync();
         }
     }
 }

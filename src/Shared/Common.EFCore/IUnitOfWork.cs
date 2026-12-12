@@ -41,14 +41,14 @@ namespace Azrng.EFCore
         Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// 提交事务当前单元操作的更改
+        /// 执行操作并提交事务，回调内需显式保存跟踪更改。
         /// </summary>
         /// <param name="action"></param>
         /// <param name="isolationLevel"></param>
         void CommitTransaction(Action action, IsolationLevel isolationLevel = IsolationLevel.Unspecified);
 
         /// <summary>
-        /// 提交事务
+        /// 执行操作并提交事务，回调内需显式保存跟踪更改。
         /// </summary>
         /// <param name="func"></param>
         /// <param name="isolationLevel"></param>
@@ -81,7 +81,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL
         /// </summary>
         /// <param name="sql">sql</param>
-        /// <param name="parameters">参数</param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         int ExecuteSqlCommand(string sql, params object[] parameters);
 
@@ -89,7 +89,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL
         /// </summary>
         /// <param name="sql">sql</param>
-        /// <param name="parameters">参数</param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         Task<int> ExecuteSqlCommandAsync(string sql, params object[] parameters);
 
@@ -97,7 +97,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL返回首行首列
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         object ExecuteScalar(string sql, params object[] parameters);
 
@@ -105,7 +105,7 @@ namespace Azrng.EFCore
         /// 执行sql返回首行首列
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         Task<object> ExecuteScalarAsync(string sql, params object[] parameters);
 
@@ -113,7 +113,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL查询并返回DataTable
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         DataTable SqlQueryDataTable(string sql, params object[] parameters);
 
@@ -121,7 +121,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL查询并返回DataTable
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <returns></returns>
         Task<DataTable> SqlQueryDataTableAsync(string sql, params object[] parameters);
 
@@ -129,7 +129,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL查询并返回List
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <typeparam name="T"></typeparam>
         /// <returns></returns>
         List<T> SqlQueryList<T>(string sql, params object[] parameters) where T : class, new();
@@ -138,7 +138,7 @@ namespace Azrng.EFCore
         /// 执行任意SQL查询并返回List
         /// </summary>
         /// <param name="sql"></param>
-        /// <param name="parameters"></param>
+        /// <param name="parameters">当前提供程序的 DbParameter 参数。</param>
         /// <typeparam name="T"></typeparam>
         /// <returns></returns>
         Task<List<T>> SqlQueryListAsync<T>(string sql, params object[] parameters) where T : class, new();

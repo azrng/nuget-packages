@@ -25,14 +25,17 @@ namespace Azrng.EFCore.SQLServer
                                               .Where(t => t.FullName?.StartsWith("Microsoft") == false))
             {
                 foreach (var type in GetSafelyLoadedTypes(assembly)
-                                             .Where(t =>
-                                                 typeof(IdentityBaseEntity).IsAssignableFrom(t) && t.IsClass && !t.IsAbstract))
+                             .Where(t => typeof(IEntity).IsAssignableFrom(t) && t.IsClass &&
+                                         !t.IsAbstract && !t.ContainsGenericParameters && t != typeof(IEntity)))
                 {
                     if (modelBuilder.Model.FindEntityType(type) == null)
-                    {
-                        modelBuilder.Model.AddEntityType(type);
-                    }
+                        modelBuilder.Entity(type);
                 }
+
+                // 配置类可能与实体分布在不同的程序集。
+                modelBuilder.ApplyConfigurationsFromAssembly(assembly, type => type.GetInterfaces().Any(i =>
+                    i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEntityTypeConfiguration<>) &&
+                    typeof(IEntity).IsAssignableFrom(i.GenericTypeArguments[0])));
             }
 
             base.OnModelCreating(modelBuilder);

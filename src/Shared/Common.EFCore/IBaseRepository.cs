@@ -30,7 +30,7 @@ namespace Azrng.EFCore
         #region 查询类
 
         /// <summary>
-        /// 根据主键查询
+        /// 根据主键查询。批量写入后刷新未编辑的跟踪对象，保留本地待保存的更改。
         /// </summary>
         /// <param name="id">实体ID</param>
         /// <returns></returns>
@@ -53,7 +53,7 @@ namespace Azrng.EFCore
         Task<List<TEntity>> GetListAsync(Expression<Func<TEntity, bool>> expression, bool isTracking = false);
 
         /// <summary>
-        /// 根据IQueryable分页查询
+        /// 根据指定排序分页查询。没有指定排序时保留原查询顺序。
         /// </summary>
         /// <typeparam name="T">返回类型</typeparam>
         /// <param name="query">IQueryable</param>
@@ -113,7 +113,7 @@ namespace Azrng.EFCore
 
 #if NET7_0_OR_GREATER && (!NET10_0_OR_GREATER)
         /// <summary>
-        /// 批量更新
+        /// 按条件立即批量更新，不提交工作单元的其他待保存更改。
         /// </summary>
         /// <param name="predict"></param>
         /// <param name="setPropertyCalls"></param>
@@ -122,11 +122,11 @@ namespace Azrng.EFCore
             Expression<Func<SetPropertyCalls<TEntity>, SetPropertyCalls<TEntity>>> setPropertyCalls);
 #elif NET10_0_OR_GREATER
         /// <summary>
-        /// 批量更新
+        /// 按条件立即批量更新，不提交工作单元的其他待保存更改。
         /// </summary>
         /// <param name="predict"></param>
-        /// <param name="setPropertyCalls"></param>
-        /// <returns></returns>
+        /// <param name="setPropertyCalls">设置要更新的属性及其值。</param>
+        /// <returns>实际更新行数，未设置任何属性时返回 0。</returns>
         Task<int> UpdateAsync(Expression<Func<TEntity, bool>> predict, Action<UpdateSettersBuilder<TEntity>> setPropertyCalls);
 #endif
 
@@ -147,10 +147,10 @@ namespace Azrng.EFCore
         Task<int> DeleteAsync(TEntity entity, bool submit = false);
 
         /// <summary>
-        /// 删除
+        /// 按条件立即删除，不提交工作单元的其他待保存更改。
         /// </summary>
-        /// <param name="expression">表达式树</param>
-        /// <returns></returns>
+        /// <param name="expression">删除条件</param>
+        /// <returns>实际删除行数</returns>
         Task<int> DeleteAsync(Expression<Func<TEntity, bool>> expression);
 
         /// <summary>

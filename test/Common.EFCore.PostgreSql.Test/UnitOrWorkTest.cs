@@ -17,10 +17,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 单个上下文使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task SingleDbContextAdd()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -68,16 +68,17 @@ public class UnitOrWorkTest
         {
             await tran.RollbackAsync();
             _testOutputHelper.WriteLine(ex.Message);
+            throw;
         }
     }
 
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 正常提交成功
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_Commit_Success()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -133,10 +134,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 异常时回滚
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_Rollback_OnException()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -181,10 +182,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 未提交时自动回滚
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_AutoRollback_WhenNotCommitted()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -223,10 +224,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 使用显式 RollbackAsync
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_ExplicitRollback_Success()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -271,10 +272,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 重复提交处理
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_DuplicateCommit_HandleGracefully()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -325,10 +326,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScope - 同步版本
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScope_Commit_Success()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -378,10 +379,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 指定隔离级别
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BeginTransactionScopeAsync_WithIsolationLevel_Success()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -429,10 +430,10 @@ public class UnitOrWorkTest
     /// <summary>
     /// 测试 BeginTransactionScopeAsync - 提交后回滚应抛出异常
     /// </summary>
-    [Fact]
-    public async Task BeginTransactionScopeAsync_RollbackAfterCommit_ThrowsException()
+    [PostgresFact]
+    public async Task BeginTransactionScopeAsync_RollbackAfterCommit_IsIgnored()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {

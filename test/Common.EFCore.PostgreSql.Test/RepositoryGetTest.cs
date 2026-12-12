@@ -9,10 +9,10 @@ public class RepositoryGetTest
     /// <summary>
     /// 单个上下文不使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task SingleDbContext()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {
@@ -39,11 +39,11 @@ public class RepositoryGetTest
     /// <summary>
     /// 多个上下文不使用工作单元
     /// </summary>
-    [Fact]
+    [PostgresFact(true)]
     public async Task MultiDbContext()
     {
-        var connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
-        var connection2Str = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test2;port=5432";
+        var connectionStr = PostgresFactAttribute.Connection;
+        var connection2Str = PostgresFactAttribute.SecondConnection;
         var service = new ServiceCollection();
         service.AddLogging(loggerBuilder =>
         {

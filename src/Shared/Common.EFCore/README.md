@@ -6,6 +6,7 @@
 
 ## 特性
 
+- **服务端 Blazor** - 按操作创建独立工作单元，支持并发操作
 - **Repository 模式** - 提供通用的增删改查接口
 - **Unit of Work 模式** - 统一管理事务和数据库操作
 - **多 DbContext 支持** - 可在同一应用中使用多个数据库上下文
@@ -29,31 +30,46 @@
 ### 基础包
 
 ```bash
-dotnet add package Common.EFCore
+dotnet add package Common.EFCore --version 1.9.0
 ```
 
 ### PostgreSQL 数据库支持
 
 ```bash
-dotnet add package Common.EFCore.PostgreSQL
+dotnet add package Common.EFCore.PostgresSql --version 1.9.0
 ```
 
 ## 快速开始
+
+以下示例使用 PostgreSQL。准备好连接字符串和对应的数据库表，将下列命名空间引入使用这些类型的文件。
+
+```csharp
+using Azrng.Core.Extension;
+using Azrng.Core.Requests;
+using Azrng.EFCore;
+using Azrng.EFCore.Entities;
+using Azrng.EFCore.EntityTypeConfigurations;
+using Azrng.EFCore.Extensions;
+using Azrng.EFCore.PostgresSql;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.Extensions.DependencyInjection;
+using System.Reflection;
+```
+
+使用服务端 Blazor 时，第一步请改用下文的[工厂注册](#服务端-blazor)。
 
 ### 1. 配置服务
 
 在 `Startup.cs` 或 `Program.cs` 中配置服务：
 
 ```csharp
-// 配置雪花ID生成器
-services.AddIdHelper(1);
-
 // 配置 EF Core 和 DbContext
 builder.Services.AddEntityFramework<OpenDbContext>(config =>
 {
     config.ConnectionString = builder.Configuration["ConnectionStrings:Default"];
     config.Schema = "public"; // PostgreSQL Schema
-    config.WorkId = 1; // 机器ID，用于分布式ID生成
+    config.WorkId = 1; // 分布式部署时为每个节点分配唯一编号
 })
 .AddUnitOfWork<OpenDbContext>();
 ```
@@ -113,7 +129,7 @@ public class User : IdentityBaseEntity
 | `IdentityBaseEntity`                 | 带主键的基础实体   | `Id`                                                                |
 | `IdentityBaseEntity<TKey>`           | 泛型主键的基础实体  | `Id`                                                                |
 | `IdentityOperatorEntity<TKey>`       | 包含审计字段的实体  | `Id`, `Creator`, `CreateTime`                                       |
-| `IdentityOperatorStatusEntity<TKey>` | 包含审计和状态的实体 | `Id`, `Creator`, `CreateTime`, `Updater`, `UpdateTime`, `IsDeleted` |
+| `IdentityOperatorStatusEntity<TKey>` | 包含审计和状态的实体 | `Id`, `Creator`, `CreateTime`, `Updater`, `UpdateTime`, `Deleted` |
 
 ### 3. 创建 DbContext
 
@@ -147,6 +163,8 @@ public class OpenDbContext : BaseDbContext
 
 ### 4. 创建实体配置（可选）
 
+上面的示例使用无时区的创建时间。使用 PostgreSQL 时，请保留下方的时间列映射或在 DbContext 中显式配置。
+
 ```csharp
 public class UserConfiguration : EntityTypeConfigurationIdentity<User, long>
 {
@@ -154,6 +172,7 @@ public class UserConfiguration : EntityTypeConfigurationIdentity<User, long>
     {
         base.Configure(builder);
 
+        builder.Property(e => e.CreateTime).IsUnTimeZoneDateTime();
         builder.Property(e => e.Account)
             .IsRequired()
             .HasMaxLength(50);
@@ -204,18 +223,15 @@ public class UserService
     }
 
     // 分页查询
-    public async Task<(List<User> items, int total)> GetPageListAsync(int pageIndex, int pageSize)
+    public async Task<(List<User> items, long total)> GetPageListAsync(int pageIndex, int pageSize)
     {
-        int total = 0;
-        var items = await _userRep.GetPageListAsync(
-            x => true,
-            pageIndex,
-            pageSize,
-            x => x.CreateTime,
-            false,
-            ref total
-        );
-        return (items, total);
+        var request = new GetPageSortRequest(pageIndex, pageSize, new[]
+        {
+            new SortContent(nameof(User.CreateTime), SortEnum.Desc),
+            new SortContent(nameof(User.Id), SortEnum.Desc)
+        });
+        var page = await _userRep.GetPageListAsync(_userRep.EntitiesNoTacking, request);
+        return (page.Rows, page.PageInfo.Total);
     }
 
     // 更新用户
@@ -227,18 +243,20 @@ public class UserService
     // 删除用户
     public async Task DeleteAsync(long id)
     {
-        await _userRep.DeleteAsync(x => x.Id == id, true);
+        await _userRep.DeleteAsync(x => x.Id == id);
     }
 
     // 批量删除
     public async Task DeleteByAccountAsync(string account)
     {
-        await _userRep.DeleteAsync(x => x.Account == account, true);
+        await _userRep.DeleteAsync(x => x.Account == account);
     }
 }
 ```
 
 ### 6. 使用 UnitOfWork 管理事务
+
+下面用订单和明细演示三种事务写法。实体写入默认只改变跟踪状态，需要在提交事务前执行 `SaveChangesAsync()`。
 
 ```csharp
 public class OrderService
@@ -268,6 +286,7 @@ public class OrderService
                 item.OrderId = order.Id;
                 await _orderItemRep.AddAsync(item);
             }
+            await _unitOfWork.SaveChangesAsync();
         });
     }
 
@@ -283,6 +302,7 @@ public class OrderService
                 item.OrderId = order.Id;
                 await _orderItemRep.AddAsync(item);
             }
+            await _unitOfWork.SaveChangesAsync();
             await scope.CommitAsync();
         }
         catch
@@ -316,11 +336,48 @@ public class OrderService
 }
 ```
 
+## 服务端 Blazor
+
+交互式服务端组件可以在同一会话中同时触发多个操作。为同一个上下文选择下面的工厂注册方式，避免组件长期持有仓储或上下文。连接串仅放在服务器端。
+
+```csharp
+using Azrng.EFCore;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddEntityFrameworkFactory<OpenDbContext>(options =>
+{
+    options.ConnectionString = builder.Configuration.GetConnectionString("Default");
+    options.Schema = "public";
+}).AddBlazorUnitOfWork<OpenDbContext>();
+```
+
+在组件中注入工厂。每次点击独立创建一个工作单元，同一次操作里的仓储共享上下文。并发操作分别调用 `CreateAsync`，查询应在释放前完成。
+
+```razor
+@using Azrng.EFCore
+@inject IUnitOfWorkFactory<OpenDbContext> WorkFactory
+
+<button @onclick="LoadAsync">查询有效用户数</button>
+<p>@count</p>
+
+@code {
+    private int count;
+
+    private async Task LoadAsync()
+    {
+        await using var work = await WorkFactory.CreateAsync();
+        count = await work.GetRepository<User>().CountAsync(x => x.IsValid);
+    }
+}
+```
+
+工厂支持 `CreateAsync(cancellationToken)`。可与原生 `AddDbContextFactory<OpenDbContext>()` 搭配。直接注入的普通工作单元仍为作用域服务。WebAssembly 客户端通过服务器 API 获取数据。
+
 ## 高级用法
 
 ### 多 DbContext 支持
 
-当需要使用多个数据库时：
+每个上下文独立配置 Schema 和审计列。多库时应显式指定上下文类型。单泛型仓储和非泛型工作单元默认使用最后注册的上下文。
 
 ```csharp
 // 配置多个 DbContext
@@ -362,7 +419,7 @@ public class MultiDbService
 
 ### 条件批量更新（.NET 10+）
 
-在批量更新时，根据某些条件决定是否更新特定字段：
+在批量更新时，根据条件决定是否更新特定字段。调用仓储更新时，如果所有条件都跳过，返回 0。
 
 ```csharp
 // 示例1：当值不为 null 时才更新
@@ -419,7 +476,17 @@ await repository.UpdateAsync(
 
 ### 原生 SQL 查询
 
+原生 SQL 使用当前事务。参数请传入对应驱动的 `DbParameter`（如 `NpgsqlParameter`），不要拼接用户输入。
+
 ```csharp
+using System.Data;
+
+public class UserRow
+{
+    public long Id { get; set; }
+    public string Account { get; set; } = string.Empty;
+}
+
 public class SqlQueryService
 {
     private readonly IUnitOfWork _unitOfWork;
@@ -432,25 +499,25 @@ public class SqlQueryService
     // 执行 SQL 命令
     public async Task<int> ExecuteSqlAsync(string sql, params object[] parameters)
     {
-        return await _unitOfWork.ExecuteSqlCommand(sql, parameters);
+        return await _unitOfWork.ExecuteSqlCommandAsync(sql, parameters);
     }
 
     // 查询标量值
-    public async Task<T> ExecuteScalarAsync<T>(string sql, params object[] parameters)
+    public async Task<object> ExecuteScalarAsync(string sql, params object[] parameters)
     {
-        return await _unitOfWork.ExecuteScalar<T>(sql, parameters);
+        return await _unitOfWork.ExecuteScalarAsync(sql, parameters);
     }
 
     // SQL 查询列表
-    public async Task<List<User>> SqlQueryListAsync(string sql, params object[] parameters)
+    public async Task<List<UserRow>> SqlQueryListAsync(string sql, params object[] parameters)
     {
-        return await _unitOfWork.GetDatabase().SqlQueryList<User>(sql, parameters);
+        return await _unitOfWork.SqlQueryListAsync<UserRow>(sql, parameters);
     }
 
     // SQL 查询 DataTable
     public async Task<DataTable> SqlQueryDataTableAsync(string sql, params object[] parameters)
     {
-        return await _unitOfWork.GetDatabase().SqlQueryDataTable(sql, parameters);
+        return await _unitOfWork.SqlQueryDataTableAsync(sql, parameters);
     }
 }
 ```
@@ -458,21 +525,17 @@ public class SqlQueryService
 ### 分页查询扩展
 
 ```csharp
-// 使用 GetPageRequest 进行分页
-var request = new GetPageRequest
+// 按多个字段排序并获取总条数
+var request = new GetPageSortRequest(1, 20, new[]
 {
-    PageIndex = 1,
-    PageSize = 20,
-    OrderField = "CreateTime",
-    OrderType = "desc"
-};
+    new SortContent(nameof(User.CreateTime), SortEnum.Desc),
+    new SortContent(nameof(User.Id), SortEnum.Desc)
+});
+var page = await _userRep.GetPageListAsync(_userRep.EntitiesNoTacking, request);
+var total = page.PageInfo.Total;
 
-int total = 0;
-var users = await _userRep.GetPageListAsync(request, ref total);
-
-// 或者使用 IQueryable 分页
-IQueryable<User> query = _userRep.GetQueryable();
-var (items, totalCount) = await query.ToPageListAsync(1, 20);
+// 只查询当前页
+var items = await _userRep.EntitiesNoTacking.OrderBy(x => x.Id).ToPageListAsync(1, 20);
 ```
 
 ## API 接口说明
@@ -489,18 +552,20 @@ var (items, totalCount) = await query.ToPageListAsync(1, 20);
 | `GetPageListAsync(...)`   | 分页查询                  |
 | `AnyAsync(predicate)`     | 判断是否存在符合条件的记录         |
 | `CountAsync(predicate)`   | 统计符合条件的记录数            |
-| `GetQueryable()`          | 获取 IQueryable 用于自定义查询 |
+| `Entities`          | 获取 IQueryable 用于自定义查询 |
 
 #### 操作方法
 
 | 方法                                                        | 说明   |
 |-----------------------------------------------------------|------|
-| `AddAsync(entity, saveChanges = false)`                   | 添加实体 |
-| `AddAsync(entities, saveChanges = false)`                 | 批量添加 |
-| `UpdateAsync(entity, saveChanges = false)`                | 更新实体 |
-| `UpdateAsync(predicate, expression, saveChanges = false)` | 批量更新 |
-| `DeleteAsync(entity, saveChanges = false)`                | 删除实体 |
-| `DeleteAsync(predicate, saveChanges = false)`             | 批量删除 |
+| `AddAsync(entity, submit = false)`                   | 添加实体 |
+| `AddAsync(entities, submit = false)`                 | 批量添加 |
+| `UpdateAsync(entity, submit = false)`                | 更新实体 |
+| `UpdateAsync(predicate, expression)` | 批量更新 |
+| `DeleteAsync(entity, submit = false)`                | 删除实体 |
+| `DeleteAsync(predicate)`             | 批量删除 |
+
+实体或集合重载的 `submit` 默认为 false，此时只跟踪改动，返回 1。传 true 会保存当前上下文的全部待处理改动。条件删除和批量更新立即执行并返回影响行数。批量操作后重新调用 `GetByIdAsync` 会刷新未修改的跟踪对象。需要数据库快照时使用 `EntitiesNoTacking`。
 
 ### IUnitOfWork
 
@@ -509,9 +574,9 @@ var (items, totalCount) = await query.ToPageListAsync(1, 20);
 | `SaveChangesAsync()`                             | 保存更改                  |
 | `CommitTransactionAsync(action)`                 | 在事务中执行操作（Lambda方式）      |
 | `BeginTransactionScopeAsync()`                   | 开启显式事务作用域（推荐）          |
-| `GetDatabase()`                                  | 获取数据库上下文               |
+| `GetDatabase()`                                  | 获取数据库门面               |
 | `ExecuteSqlCommand(sql, parameters)`             | 执行 SQL 命令             |
-| `ExecuteScalar<T>(sql, parameters)`              | 查询标量值                  |
+| `ExecuteScalar(sql, parameters)`              | 查询标量值                  |
 | `GetRepository<TEntity>()`                       | 获取指定实体的仓储              |
 
 ### ITransactionScope（事务作用域接口）
@@ -528,9 +593,10 @@ var (items, totalCount) = await query.ToPageListAsync(1, 20);
 | 选项                  | 类型     | 默认值      | 说明                   |
 |---------------------|--------|----------|----------------------|
 | `ConnectionString`  | string | -        | 数据库连接字符串             |
-| `Schema`            | string | "public" | PostgreSQL Schema 名称 |
-| `WorkId`            | int    | 随机值   | 机器ID，用于分布式ID生成（0~1023） |
-| `IsSnakeCaseNaming` | bool   | false    | 是否使用蛇形命名             |
+| `Schema`            | string | 未指定 | PostgreSQL Schema 名称 |
+| `WorkId`            | int    | 当前进程的雪花节点编号 | 机器ID，用于分布式ID生成（0~1023） |
+| `IsSnakeCaseNaming` | bool   | true     | PostgreSQL 是否使用蛇形命名 |
+| `UseOldUpdateColumn` | bool | false | 使用旧的审计字段名 |
 
 ### ID 迁移兼容性
 
@@ -542,7 +608,7 @@ var (items, totalCount) = await query.ToPageListAsync(1, 20);
 
 ### 1. PostgreSQL 时间类型问题
 
-该库默认使用无时区 DateTime (`timestamp without time zone`)，以避免 PostgreSQL 时区问题。如需使用有时区的时间，可以在配置中使用
+审计实体配置基类在 PostgreSQL 中默认使用无时区 DateTime (`timestamp without time zone`)，以避免 PostgreSQL 时区问题。如需使用有时区的时间，可以在配置中使用
 `IsTimeZoneDateTime`。
 
 ```csharp
@@ -565,24 +631,24 @@ IBaseRepository<User, MainDbContext> repository
 var user1 = await _userRep.GetByIdAsync(id);
 
 // 非追踪查询（只读场景性能更好）
-var user2 = await _userRep.GetQueryable()
+var user2 = await _userRep.Entities
     .AsNoTracking()
     .FirstOrDefaultAsync(x => x.Id == id);
 ```
 
 ### 4. 如何处理软删除
 
-使用 `IdentityOperatorStatusEntity` 基类，它包含 `IsDeleted` 字段：
+以下示例针对继承 `IdentityOperatorStatusEntity` 的实体。该实体包含 `Deleted` 字段。
 
 ```csharp
 // 软删除
 await _userRep.UpdateAsync(
     x => x.Id == userId,
-    x => x.SetProperty(u => u.IsDeleted, true)
+    x => x.SetProperty(u => u.Deleted, true)
 );
 
 // 查询时过滤已删除
-var users = await _userRep.GetListAsync(x => !x.IsDeleted);
+var users = await _userRep.GetListAsync(x => !x.Deleted);
 ```
 
 ### 5. 三种事务管理方式如何选择
@@ -594,6 +660,7 @@ var users = await _userRep.GetListAsync(x => !x.IsDeleted);
 await _unitOfWork.CommitTransactionAsync(async () =>
 {
     // 业务逻辑
+    await _unitOfWork.SaveChangesAsync();
 });
 ```
 **适用场景**：简单事务，代码量少的操作
@@ -604,6 +671,7 @@ await using var scope = await _unitOfWork.BeginTransactionScopeAsync();
 try
 {
     // 业务逻辑
+    await _unitOfWork.SaveChangesAsync();
     await scope.CommitAsync();
 }
 catch
@@ -624,6 +692,7 @@ await using var tran = await _unitOfWork.GetDatabase().BeginTransactionAsync();
 try
 {
     // 业务逻辑
+    await _unitOfWork.SaveChangesAsync();
     await tran.CommitAsync();
 }
 catch
@@ -642,194 +711,8 @@ catch
 
 ## 版本更新记录
 
-### 1.8.0
+### 1.9.0
 
-- 修复 `UnitOfWork.GetRepository` 仓储缓存跨 Scope 泄漏：缓存从进程级静态字典改为 UnitOfWork 实例级，仓储与 DbContext 生命周期一致（原跨 Scope 会复用已释放的 DbContext 导致 `ObjectDisposedException`）
-- 原生 SQL 扩展（`ExecuteSqlCommand`/`ExecuteScalar`/`SqlQueryDataTable` 等）：命令确定性释放；连接仅由本方法打开时才负责关闭，事务中已由 EF 打开的连接不再被重复 Open / 误关闭（原在事务内调用必抛异常）
-- 原生 SQL 参数必须为 `DbParameter`，传入原始值时抛出明确的 `ArgumentException` 提示使用参数化查询（行为变更）
-- `IUnitOfWork` 与 `IUnitOfWork<TContext>` 注入解析为同一实例
-- `IBaseRepository.Add/Update/Delete(entity, submit)` XML 文档明确 `submit: false` 时返回值固定为 1，不代表受影响行数
+- 新增服务端 Blazor 工作单元工厂。隔离模型配置，统一仓储创建和条件删除行为，修复批量操作后的主键读取、分页排序、空更新、SQL 参数异常与事务绑定。
 
-### 1.7.1
-
-- 使用 `Azrng.Core.Helpers.Snowflake` 替代 `IdHelper` 生成实体 ID
-- 移除 `IdHelper` 包依赖，保留 `AddIdHelper` 注册 API 兼容现有调用
-- 增加 WorkerId、实体主键和 Provider 注册链路测试
-
-### 1.6.2
-
-- 新增显式事务作用域支持：
-    - 添加 `ITransactionScope` 接口，提供更清晰的事务管理方式
-    - 新增 `BeginTransactionScope` 和 `BeginTransactionScopeAsync` 方法
-    - 支持显式提交和回滚操作
-    - 自动资源管理，Dispose 时自动回滚未提交的事务
-    - 防止重复提交/回滚的状态检查
-    - 完整的日志记录功能
-    - 保持向后兼容，原有的 `CommitTransactionAsync` 方法继续可用
-
-### 1.6.1
-
-- 更新说明文档
-
-### 1.6.0
-
-- 新增条件批量更新扩展方法（仅支持 .NET 10+）：
-    - `SetPropertyIfTrue` - 当条件为 true 时才设置属性
-    - `SetPropertyIfNotNull` - 当值不为 null 时才设置属性
-    - `SetPropertyIfNotNullOrWhiteSpace` - 当字符串值不为 null 或空白时才设置属性
-    - `SetPropertyIf` - 支持自定义条件的属性设置
-    - 支持链式调用，可与普通 `SetProperty` 混合使用
-
-### 1.5.0
-
-- 支持 .NET 10
-
-### 1.4.3
-
-- 修复 `IsUnTimeZoneDateTime` 方法默认值问题
-
-### 1.4.2
-
-- 支持旧版字段命名（creator、modifyer、modify_time）
-
-### 1.4.1
-
-- 更新 `GetListAsync` 方法响应
-
-### 1.4.0
-
-- 调整目录结构
-
-### 1.4.0-beta8
-
-- `IBaseRepository` 支持指定 DbContext
-
-### 1.4.0-beta7
-
-- 机器 ID 使用随机数生成
-
-### 1.4.0-beta6
-
-- 暴露 `GetDatabase` 方法
-
-### 1.4.0-beta5
-
-- 修改更新人字段
-
-### 1.4.0-beta4
-
-- 修复 long 类型时 ID 没有生成的问题
-
-### 1.4.0-beta3
-
-- 增加更多对 `ToPageListAsync` 的扩展
-
-### 1.4.0-beta2
-
-- 移除针对 netstandard2.1 版本的支持
-
-### 1.4.0-beta1
-
-- 支持 .NET 9
-
-### 1.3.2
-
-- 修复 `IUnitOfWork<IEntity>` 在多上下文中保存失败的问题
-
-### 1.3.1
-
-- 移出调用工作单元的时候才添加 `IUnitOfWork`，默认会添加一个 `IUnitOfWork`
-
-### 1.3.0
-
-- 适配 Common.Db.Core 的 0.1.0 版本
-- 增加分页扩展 `ToPageListAsync`
-
-### 1.3.0-beta4
-
-- 修改方法 `SetDelete` 为 `SetDeleted`
-- 默认设置创建时间的时候使用无时区时间，防止 PostgreSQL 出问题
-
-### 1.3.0-beta3
-
-- 迁移 Common.EfCore 的类到 DBCore 中
-
-### 1.3.0-beta2
-
-- 升级到 .NET 8
-
-### 1.3.0-beta1
-
-- 模型类优化
-- 将 PostgreSQL 中列的 `PropertyBuilderExtensions` 迁移到该程序集
-- 增加 `BaseRepository` 作为公共的操作，且方法为虚方法
-- 移除 `IBaseRepository` 中的同步方法
-
-### 1.2.1
-
-- 查询请求类优化
-- `QueryableExtensions` 类更新
-
-### 1.2.0
-
-- `GetPageRequest` 增加一个查询关键字
-- 将 `EFCoreExtension` 内容迁移到工作单元下
-- 工作单元类需要单独注入，如 `services.AddUnitOfWork<BaseDbContext>()`
-
-### 1.2.0-beta2
-
-- 将创建时间修改时间等改为传入方案，用来应对 PostgreSQL 的时间区分有时区无时区方案
-
-### 1.2.0-beta1
-
-- 升级支持 .NET 7
-
-### 1.0.0-beta8
-
-- 增加表达式树扩展方法，替换 nuget 包 `System.Linq.Dynamic.Core`
-
-### 1.0.0-beta7
-
-- 增加执行 SQL 扩展
-- 增加非追踪
-
-### 1.0.0-beta5
-
-- 更新注册的方法从 `AddEntityBase` 变更为 `AddIdHelper()`
-
-### 1.0.0-beta4
-
-- 支持主键自定义类型
-
-### 1.1.0-beta3
-
-- 增加分页相关的类
-- 去除 common 包的依赖
-
-### 1.1.0-beta2
-
-- 更新因为 Common 包升级导致的问题
-
-### 1.1.0-beta1
-
-- 修改版本支持 .NET 5、.NET 6、.netstandard2.1
-- 修改 `OrderBy` 排序方法
-
-### 1.0.6
-
-- 修改 `QueryableExtensions` 扩展，分页支持返回总条数，如果参数错误抛出异常
-
-### 1.0.5
-
-- 修改 `QueryableExtensions` 扩展
-
-### 1.0.4
-
-- 增加默认注入，支持单独使用该库的 model 类 `AddEntityBase`
-- 主键 ID 修改类型为 long 类型
-
-### 1.0.3
-
-- 基本的 base 类封装
-- `IBaseRepository` 接口编写
-- 工作单元封装
+[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Common.EFCore/CHANGELOG.md)

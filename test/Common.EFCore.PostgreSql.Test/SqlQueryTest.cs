@@ -1,3 +1,4 @@
+#if NET8_0_OR_GREATER
 using Azrng.EFCore;
 using Common.EFCore.PostgreSql.Test.Model.SqlQuerys;
 using Common.Extension;
@@ -19,10 +20,10 @@ public class SqlQueryTest
     public SqlQueryTest(ITestOutputHelper testOutputHelper)
     {
         _testOutputHelper = testOutputHelper;
-        _connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        _connectionStr = PostgresFactAttribute.Connection;
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task 字符串参数化查询()
     {
         var service = new ServiceCollection();
@@ -56,7 +57,7 @@ public class SqlQueryTest
         _testOutputHelper.WriteLine(list.ToJson());
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task 数组参数化查询()
     {
         var service = new ServiceCollection();
@@ -84,7 +85,7 @@ public class SqlQueryTest
         _testOutputHelper.WriteLine(list.ToJson());
     }
 
-    [Fact]
+    [PostgresFact]
     public async Task 模糊匹配参数化查询()
     {
         var service = new ServiceCollection();
@@ -112,3 +113,4 @@ public class SqlQueryTest
         _testOutputHelper.WriteLine(list.ToJson());
     }
 }
+#endif

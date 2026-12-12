@@ -10,7 +10,7 @@ namespace Common.EFCore.PostgreSql.Test;
 /// </summary>
 public class RepositoryDeleteTest
 {
-    private const string ConnectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+    private static string ConnectionStr => PostgresFactAttribute.Connection;
 
     private static ServiceProvider BuildProvider()
     {
@@ -27,7 +27,7 @@ public class RepositoryDeleteTest
     /// <summary>
     /// 条件删除的返回值必须是删除的行数（而非后续 SaveChanges 的行数）
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task DeleteAsync_ReturnsActualDeletedRowCount()
     {
         await using var provider = BuildProvider();
@@ -48,7 +48,7 @@ public class RepositoryDeleteTest
     /// <summary>
     /// 条件删除不应把上下文中未提交的其他更改一并保存到数据库
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task DeleteAsync_DoesNotFlushUnrelatedPendingChanges()
     {
         var pendingContent = Guid.NewGuid().ToString();

@@ -54,11 +54,14 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.PostgresSql, config.UseOldUpdateColumn, config.Schema);
-
             services.AddDbContext<T>((provider, options) =>
             {
                 options.UseNpgsql(config.ConnectionString, builder);
+
+#if NET6_0
+                options.UseBatchEF_Npgsql();
+#endif
+                ModelOptions.Configure(options, DatabaseType.PostgresSql, config.UseOldUpdateColumn, config.Schema, typeof(PostgreRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -76,7 +79,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(PostgreRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(PostgreRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.PostgresSql;
+            services.AddUnitOfWork<T>();
 
             return services;
         }
@@ -103,11 +107,14 @@ namespace Microsoft.Extensions.DependencyInjection
 
             config.ParamVerify();
 
-            EfCoreGlobalConfig.SetConfig(DatabaseType.PostgresSql, config.UseOldUpdateColumn, config.Schema);
-
             services.AddDbContextFactory<T>((provider, options) =>
             {
                 options.UseNpgsql(config.ConnectionString, builder);
+
+#if NET6_0
+                options.UseBatchEF_Npgsql();
+#endif
+                ModelOptions.Configure(options, DatabaseType.PostgresSql, config.UseOldUpdateColumn, config.Schema, typeof(PostgreRepository<>));
 
                 var loggerFactory = provider.GetService<ILoggerFactory>();
                 if (loggerFactory != null)
@@ -125,7 +132,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(PostgreRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(PostgreRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.PostgresSql;
+            services.AddUnitOfWork<T>();
 
             return services;
         }

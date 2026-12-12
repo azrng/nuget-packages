@@ -5,7 +5,6 @@ using Azrng.EFCore.InMemory;
 using Azrng.EFCore.InMemory.Repository;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.Extensions.Logging;
 using System;
 
 namespace Microsoft.Extensions.DependencyInjection
@@ -41,8 +40,11 @@ namespace Microsoft.Extensions.DependencyInjection
         public static IServiceCollection AddEntityFramework<T>(this IServiceCollection services, string dataBaseName = "db", int workId = 1,
                                                                Action<InMemoryDbContextOptionsBuilder> builder = null) where T : DbContext
         {
-            EfCoreGlobalConfig.SetConfig(DatabaseType.InMemory, false);
-            services.AddDbContext<T>(option => option.UseInMemoryDatabase(dataBaseName, builder));
+            services.AddDbContext<T>(options =>
+            {
+                options.UseInMemoryDatabase(dataBaseName, builder);
+                ModelOptions.Configure(options, DatabaseType.InMemory, false, null, typeof(InMemoryRepository<>));
+            });
 
             Snowflake.ConfigureWorkerId(workId);
 
@@ -50,7 +52,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(InMemoryRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(InMemoryRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.InMemory;
+            services.AddUnitOfWork<T>();
 
             return services;
         }
@@ -68,8 +71,11 @@ namespace Microsoft.Extensions.DependencyInjection
                                                                       Action<InMemoryDbContextOptionsBuilder> builder = null)
             where T : DbContext
         {
-            EfCoreGlobalConfig.SetConfig(DatabaseType.InMemory, false);
-            services.AddDbContextFactory<T>(option => option.UseInMemoryDatabase(dataBaseName, builder));
+            services.AddDbContextFactory<T>(options =>
+            {
+                options.UseInMemoryDatabase(dataBaseName, builder);
+                ModelOptions.Configure(options, DatabaseType.InMemory, false, null, typeof(InMemoryRepository<>));
+            });
 
             Snowflake.ConfigureWorkerId(workId);
 
@@ -77,7 +83,8 @@ namespace Microsoft.Extensions.DependencyInjection
             services.AddScoped<DbContext>(sp => sp.GetRequiredService<T>());
             services.AddScoped(typeof(IBaseRepository<>), typeof(InMemoryRepository<>));
             services.AddScoped(typeof(IBaseRepository<,>), typeof(InMemoryRepository<,>));
-            services.AddScoped<IUnitOfWork>(sp => new UnitOfWork<T>(sp.GetRequiredService<T>(), sp.GetRequiredService<ILogger<UnitOfWork<T>>>()));
+            EfCoreGlobalConfig.DbType = DatabaseType.InMemory;
+            services.AddUnitOfWork<T>();
 
             return services;
         }

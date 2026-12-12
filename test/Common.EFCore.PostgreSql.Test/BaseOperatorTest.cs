@@ -15,13 +15,13 @@ public class BaseOperatorTest
     public BaseOperatorTest(ITestOutputHelper testOutputHelper)
     {
         _testOutputHelper = testOutputHelper;
-        _connectionStr = "Host=localhost;Username=postgres;Password=123456;Database=pgsql_test;port=5432";
+        _connectionStr = PostgresFactAttribute.Connection;
     }
 
     /// <summary>
     /// 更新一键更新
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task BatchUpdate_Test()
     {
         var service = new ServiceCollection();
@@ -45,10 +45,11 @@ public class BaseOperatorTest
         Assert.True(list.Count > 0);
     }
 
+#if NET7_0_OR_GREATER
     /// <summary>
     /// SetProperty一键更新
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task Batch_SetProperty_Update_Test()
     {
         var service = new ServiceCollection();
@@ -74,10 +75,13 @@ public class BaseOperatorTest
         Assert.True(list > 0);
     }
 
+#endif
+
+#if NET10_0_OR_GREATER
     /// <summary>
     /// 测试条件更新 - SetPropertyIfIsNotNull
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ConditionalUpdate_SetPropertyIfIsNotNull_Test()
     {
         var service = new ServiceCollection();
@@ -122,7 +126,7 @@ public class BaseOperatorTest
     /// <summary>
     /// 测试条件更新 - SetPropertyIfIsNotNullOrWhitespace
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ConditionalUpdate_SetPropertyIfIsNotNullOrWhitespace_Test()
     {
         var service = new ServiceCollection();
@@ -174,7 +178,7 @@ public class BaseOperatorTest
     /// <summary>
     /// 测试条件更新 - SetPropertyIfTrue
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ConditionalUpdate_SetPropertyIfTrue_Test()
     {
         var service = new ServiceCollection();
@@ -220,7 +224,7 @@ public class BaseOperatorTest
     /// <summary>
     /// 测试条件更新 - SetPropertyIf 自定义条件
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ConditionalUpdate_SetPropertyIf_Test()
     {
         var service = new ServiceCollection();
@@ -267,7 +271,7 @@ public class BaseOperatorTest
     /// <summary>
     /// 测试条件更新 - 混合使用普通 SetProperty 和条件更新
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ConditionalUpdate_Mixed_With_SetProperty_Test()
     {
         var service = new ServiceCollection();
@@ -314,4 +318,5 @@ public class BaseOperatorTest
         // 清理
         await testRep.DeleteAsync(x => x.Content == content);
     }
+#endif
 }
