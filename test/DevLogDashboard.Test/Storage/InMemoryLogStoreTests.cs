@@ -7,6 +7,60 @@ namespace Azrng.DevLogDashboard.Test.Storage;
 public class InMemoryLogStoreTests
 {
     [Fact]
+    public async Task QueryAsync_RequestIdShouldRespectTimeRangeAndMinimumLevel()
+    {
+        var store = new InMemoryLogStore();
+        var time = new DateTime(2026, 1, 1);
+        await store.AddBatchAsync([
+            new LogEntry { RequestId = "a", Timestamp = time.AddSeconds(-1), Level = LogLevel.Error },
+            new LogEntry { RequestId = "a", Timestamp = time.AddSeconds(1), Level = LogLevel.Error },
+            new LogEntry { RequestId = "a", Timestamp = time, Level = LogLevel.Information },
+            new LogEntry { RequestId = "b", Timestamp = time, Level = LogLevel.Error },
+            new LogEntry { RequestId = "a", Timestamp = time, Level = LogLevel.Error, Id = "match" }
+        ]);
+
+        var result = await store.QueryAsync(new LogQuery
+        {
+            RequestId = "a", StartTime = time, EndTime = time, MinLevel = LogLevel.Error
+        });
+
+        result.Total.Should().Be(1);
+        result.Items.Should().ContainSingle().Which.Id.Should().Be("match");
+    }
+
+    [Fact]
+    public async Task QueryAsync_OutOfOrderWritesShouldBeSortedBeforePaging()
+    {
+        var store = new InMemoryLogStore();
+        var time = new DateTime(2026, 1, 1);
+        await store.AddBatchAsync([
+            new LogEntry { Id = "new", Timestamp = time.AddSeconds(2) },
+            new LogEntry { Id = "old", Timestamp = time },
+            new LogEntry { Id = "middle", Timestamp = time.AddSeconds(1) }
+        ]);
+
+        var first = await store.QueryAsync(new LogQuery { PageSize = 2 });
+        var second = await store.QueryAsync(new LogQuery { PageIndex = 2, PageSize = 2 });
+
+        first.Items.Select(x => x.Id).Should().Equal("new", "middle");
+        second.Items.Should().ContainSingle().Which.Id.Should().Be("old");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("match")]
+    public async Task QueryAsync_LargePageIndexShouldNotWrapToFirstPage(string? keyword)
+    {
+        var store = new InMemoryLogStore();
+        await store.AddBatchAsync([new LogEntry { Message = "match" }]);
+
+        var page = await store.QueryAsync(new LogQuery { Keyword = keyword, PageIndex = int.MaxValue });
+
+        page.Total.Should().Be(1);
+        page.Items.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task InitializeAsync_ShouldComplete()
     {
         var store = new InMemoryLogStore();
@@ -669,8 +723,10 @@ public class InMemoryLogStoreTests
         result.Items.Should().HaveCount(1);
     }
 
-    [Fact]
-    public async Task QueryAsync_FilterByKeyword_PropertyLookup_ShouldWork()
+    [Theory]
+    [InlineData("correlationId=abc-123")]
+    [InlineData("CORRELATIONID like 'abc'")]
+    public async Task QueryAsync_FilterByKeyword_PropertyLookup_ShouldWork(string keyword)
     {
         var store = new InMemoryLogStore();
         await store.AddBatchAsync(new List<LogEntry>
@@ -679,7 +735,7 @@ public class InMemoryLogStoreTests
             new() { Id = "2", Message = "test", Properties = new Dictionary<string, object?> { ["correlationId"] = "xyz-789" } }
         });
 
-        var result = await store.QueryAsync(new LogQuery { Keyword = "correlationId=abc-123" });
+        var result = await store.QueryAsync(new LogQuery { Keyword = keyword });
 
         result.Items.Should().HaveCount(1);
         result.Items[0].Properties["correlationId"].Should().Be("abc-123");

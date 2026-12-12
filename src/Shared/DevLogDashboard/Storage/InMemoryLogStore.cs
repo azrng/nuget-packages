@@ -160,59 +160,51 @@ public class InMemoryLogStore : LogStoreBase
 
         var pageIndex = query.PageIndex <= 0 ? 1 : query.PageIndex;
         var pageSize = Math.Min(query.PageSize <= 0 ? 50 : query.PageSize, MaxPageSize);
-        var skip = (pageIndex - 1) * pageSize;
+        var skip = (long)(pageIndex - 1) * pageSize;
 
+        LogEntry[] snapshot;
         _lock.EnterReadLock();
         try
         {
-            var canFastPath = !query.OrderByTimeAscending &&
-                              string.IsNullOrEmpty(query.Id) &&
-                              string.IsNullOrEmpty(query.Keyword) &&
-                              string.IsNullOrEmpty(query.RequestId) &&
-                              string.IsNullOrEmpty(query.Source) &&
-                              string.IsNullOrEmpty(query.Application) &&
-                              !query.MinLevel.HasValue &&
-                              !query.StartTime.HasValue &&
-                              !query.EndTime.HasValue;
-
-            if (canFastPath)
-            {
-                var array = _logs.ToArray();
-                var items = new List<LogEntry>(pageSize);
-                var skipped = 0;
-
-                for (var i = array.Length - 1; i >= 0 && items.Count < pageSize; i--)
-                {
-                    if (skipped < skip)
-                    {
-                        skipped++;
-                        continue;
-                    }
-
-                    items.Add(array[i]);
-                }
-
-                return Task.FromResult(PageResult<LogEntry>.Create(items, array.Length, pageIndex, pageSize));
-            }
-
-            var filtered = ApplyFilters(query).ToList();
-
-            filtered.Sort((a, b) => query.OrderByTimeAscending
-                ? a.Timestamp.CompareTo(b.Timestamp)
-                : b.Timestamp.CompareTo(a.Timestamp));
-
-            var total = filtered.Count;
-            var pagedItems = filtered
-                .Skip(skip)
-                .Take(pageSize)
-                .ToList();
-
-            return Task.FromResult(PageResult<LogEntry>.Create(pagedItems, total, pageIndex, pageSize));
+            // 锁内只复制候选记录，关键词匹配和排序期间允许继续写入日志。
+            snapshot = GetCandidates(query);
         }
         finally
         {
             _lock.ExitReadLock();
         }
+
+        var filtered = ApplyFilters(snapshot, query);
+        var items = skip >= filtered.Length
+            ? new List<LogEntry>()
+            : GetPage(filtered, (int)skip, pageSize, query.OrderByTimeAscending);
+
+        return Task.FromResult(PageResult<LogEntry>.Create(items, filtered.Length, pageIndex, pageSize));
+    }
+
+    private static List<LogEntry> GetPage(LogEntry[] logs, int skip, int pageSize, bool ascending)
+    {
+        // 先定位升序区间，再按展示方向取页，时间相同时倒序优先展示后入队的日志。
+        var count = Math.Min(pageSize, logs.Length - skip);
+        var start = ascending ? skip : logs.Length - skip - count;
+        IEnumerable<LogEntry> ordered = logs;
+        for (var i = 1; i < logs.Length; i++)
+        {
+            if (logs[i].Timestamp < logs[i - 1].Timestamp)
+            {
+                // 并发写入可能乱序，只有这时才需要按时间排序。
+                ordered = logs.OrderBy(x => x.Timestamp);
+                break;
+            }
+        }
+
+        var items = ordered.Skip(start).Take(count).ToList();
+        if (!ascending)
+        {
+            items.Reverse();
+        }
+
+        return items;
     }
 
     public override Task<List<TraceLogSummary>> GetTraceSummariesAsync(
@@ -264,22 +256,32 @@ public class InMemoryLogStore : LogStoreBase
         }
     }
 
-    private IEnumerable<LogEntry> ApplyFilters(LogQuery query)
+    private LogEntry[] GetCandidates(LogQuery query)
     {
-        IEnumerable<LogEntry> filtered = _logs;
-
         if (!string.IsNullOrEmpty(query.Id))
         {
-            if (_logsById.TryGetValue(query.Id, out var log))
+            if (_logsById.TryGetValue(query.Id, out var log) &&
+                (string.IsNullOrEmpty(query.RequestId) || log.RequestId == query.RequestId))
             {
-                filtered = new[] { log };
+                return new[] { log };
             }
-            else
-            {
-                return Array.Empty<LogEntry>();
-            }
+
+            return Array.Empty<LogEntry>();
         }
 
+        if (!string.IsNullOrEmpty(query.RequestId))
+        {
+            return _logsByRequestId.TryGetValue(query.RequestId, out var requestLogs)
+                ? requestLogs.ToArray()
+                : Array.Empty<LogEntry>();
+        }
+
+        return _logs.ToArray();
+    }
+
+    private static LogEntry[] ApplyFilters(LogEntry[] snapshot, LogQuery query)
+    {
+        IEnumerable<LogEntry> filtered = snapshot;
         if (query.StartTime.HasValue)
         {
             filtered = filtered.Where(x => x.Timestamp >= query.StartTime.Value);
@@ -293,25 +295,6 @@ public class InMemoryLogStore : LogStoreBase
         if (query.MinLevel.HasValue)
         {
             filtered = filtered.Where(x => x.Level >= query.MinLevel.Value);
-        }
-
-        if (!string.IsNullOrEmpty(query.RequestId))
-        {
-            if (string.IsNullOrEmpty(query.Id))
-            {
-                if (_logsByRequestId.TryGetValue(query.RequestId, out var requestLogs))
-                {
-                    filtered = requestLogs;
-                }
-                else
-                {
-                    return Array.Empty<LogEntry>();
-                }
-            }
-            else
-            {
-                filtered = filtered.Where(x => x.RequestId == query.RequestId);
-            }
         }
 
         if (!string.IsNullOrEmpty(query.Source))
@@ -329,10 +312,10 @@ public class InMemoryLogStore : LogStoreBase
             filtered = ApplyKeywordFilter(filtered, query.Keyword);
         }
 
-        return filtered;
+        return filtered as LogEntry[] ?? filtered.ToArray();
     }
 
-    private IEnumerable<LogEntry> ApplyKeywordFilter(IEnumerable<LogEntry> logs, string keyword)
+    private static IEnumerable<LogEntry> ApplyKeywordFilter(IEnumerable<LogEntry> logs, string keyword)
     {
         keyword = keyword.Trim();
         if (string.IsNullOrEmpty(keyword))
@@ -342,8 +325,7 @@ public class InMemoryLogStore : LogStoreBase
 
         var groups = SplitByLogicalOperator(keyword, OrOperator)
             .Select(group => SplitByLogicalOperator(group, AndOperator)
-                .Select(condition => condition.Trim())
-                .Where(condition => !string.IsNullOrEmpty(condition))
+                .Select(BuildCondition)
                 .ToArray())
             .Where(group => group.Length > 0)
             .ToArray();
@@ -353,74 +335,59 @@ public class InMemoryLogStore : LogStoreBase
             return logs;
         }
 
-        return logs.Where(log => groups.Any(group => group.All(condition => MatchCondition(log, condition))));
+        return logs.Where(log => groups.Any(group => group.All(matches => matches(log))));
     }
 
-    private bool MatchCondition(LogEntry log, string condition)
+    private static Func<LogEntry, bool> BuildCondition(string condition)
     {
-        if (condition.Contains('=') && !condition.Contains(" like ", StringComparison.OrdinalIgnoreCase))
+        // 每个条件只解析一次，避免逐条日志重复拆分字段和值。
+        const string likeToken = " like ";
+        var index = condition.IndexOf(likeToken, StringComparison.OrdinalIgnoreCase);
+        var exactMatch = index < 0;
+        if (exactMatch)
         {
-            var parts = condition.Split('=', 2);
-            if (parts.Length == 2)
-            {
-                var field = parts[0].Trim().ToLowerInvariant();
-                var value = parts[1].Trim().Trim('"', '\'');
-                return MatchField(log, field, value, exactMatch: true);
-            }
-
-            return false;
+            index = condition.IndexOf('=');
         }
 
-        if (condition.Contains(" like ", StringComparison.OrdinalIgnoreCase))
+        if (index < 0)
         {
-            const string likeToken = " like ";
-            var likeIndex = condition.IndexOf(likeToken, StringComparison.OrdinalIgnoreCase);
-            if (likeIndex > 0)
-            {
-                var field = condition[..likeIndex].Trim().ToLowerInvariant();
-                var value = condition[(likeIndex + likeToken.Length)..].Trim().Trim('"', '\'');
-                return MatchField(log, field, value, exactMatch: false);
-            }
-
-            return false;
+            return log => log.Message?.Contains(condition, StringComparison.OrdinalIgnoreCase) == true;
         }
 
-        return !string.IsNullOrEmpty(log.Message) &&
-               log.Message.Contains(condition, StringComparison.OrdinalIgnoreCase);
+        var field = condition[..index].Trim();
+        var valueStart = index + (exactMatch ? 1 : likeToken.Length);
+        var value = condition[valueStart..].Trim().Trim('"', '\'');
+        var readField = GetFieldSelector(field);
+        return log =>
+        {
+            var text = readField(log);
+            return !string.IsNullOrEmpty(text) && (exactMatch
+                ? text.Equals(value, StringComparison.OrdinalIgnoreCase)
+                : text.Contains(value, StringComparison.OrdinalIgnoreCase));
+        };
     }
 
-    private bool MatchField(LogEntry log, string field, string value, bool exactMatch)
+    private static Func<LogEntry, string?> GetFieldSelector(string field)
     {
-        var fieldValue = GetFieldValue(log, field);
-        if (string.IsNullOrEmpty(fieldValue))
+        return field.ToLowerInvariant() switch
         {
-            return false;
-        }
-
-        return exactMatch
-            ? fieldValue.Equals(value, StringComparison.OrdinalIgnoreCase)
-            : fieldValue.Contains(value, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? GetFieldValue(LogEntry log, string field)
-    {
-        return field switch
-        {
-            "message" => log.Message,
-            "source" => log.Source,
-            "requestid" => log.RequestId,
-            "requestpath" => log.RequestPath,
-            "requestmethod" => log.RequestMethod,
-            "level" => log.Level.ToString(),
-            "exception" => log.Exception,
-            "stacktrace" => log.StackTrace,
-            "application" => log.Application,
-            "logger" => log.Logger,
-            "actionid" => log.ActionId,
-            "actionname" => log.ActionName,
-            "environment" => log.Environment,
-            "machinename" => log.MachineName,
-            _ => log.Properties.TryGetValue(field, out var val) ? val?.ToString() : null
+            "message" => log => log.Message,
+            "source" => log => log.Source,
+            "requestid" => log => log.RequestId,
+            "requestpath" => log => log.RequestPath,
+            "requestmethod" => log => log.RequestMethod,
+            "level" => log => log.Level.ToString(),
+            "exception" => log => log.Exception,
+            "stacktrace" => log => log.StackTrace,
+            "application" => log => log.Application,
+            "logger" => log => log.Logger,
+            "actionid" => log => log.ActionId,
+            "actionname" => log => log.ActionName,
+            "environment" => log => log.Environment,
+            "machinename" => log => log.MachineName,
+            _ => log => log.Properties.TryGetValue(field, out var value)
+                ? value?.ToString()
+                : log.Properties.FirstOrDefault(p => p.Key.Equals(field, StringComparison.OrdinalIgnoreCase)).Value?.ToString()
         };
     }
 

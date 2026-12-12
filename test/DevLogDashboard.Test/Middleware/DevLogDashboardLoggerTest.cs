@@ -1,8 +1,12 @@
 using Azrng.DevLogDashboard.Background;
+using Azrng.DevLogDashboard.Extensions;
 using Azrng.DevLogDashboard.Middleware;
 using Azrng.DevLogDashboard.Models;
 using Azrng.DevLogDashboard.Options;
+using Azrng.DevLogDashboard.Storage;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace DevLogDashboard.Test.Middleware;
@@ -12,6 +16,41 @@ namespace DevLogDashboard.Test.Middleware;
 /// </summary>
 public class DevLogDashboardLoggerTest
 {
+    [Fact]
+    public async Task Log_WriterDiagnosticsShouldNotReenterDashboardQueue()
+    {
+        var store = new Mock<ILogStore>();
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddDevLogDashboard(_ => store.Object)
+            .BuildServiceProvider();
+        var queue = services.GetRequiredService<IBackgroundLogQueue>();
+        var writer = services.GetServices<IHostedService>().OfType<BackgroundLogWriter>().Single();
+        var logger = services.GetRequiredService<ILogger<DevLogDashboardLoggerTest>>();
+        var persisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var messages = new List<string>();
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<LogEntry>, CancellationToken>((batch, _) =>
+            {
+                messages.AddRange(batch.Select(x => x.Message));
+                if (messages.Count == 1)
+                {
+                    logger.LogInformation("存储内部诊断");
+                }
+
+                persisted.TrySetResult();
+            });
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await writer.StartAsync(timeout.Token);
+        logger.LogInformation("业务日志");
+        await persisted.Task.WaitAsync(timeout.Token);
+        await writer.StopAsync(timeout.Token);
+
+        messages.Should().Equal("业务日志");
+        queue.GetQueuedCount().Should().Be(0);
+    }
+
     [Fact]
     public void Log_WithActiveScope_ShouldPersistScopeValues()
     {

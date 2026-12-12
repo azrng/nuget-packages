@@ -1,10 +1,13 @@
 using Azrng.DevLogDashboard.Background;
+using Azrng.DevLogDashboard.Extensions;
 using Azrng.DevLogDashboard.Middleware;
 using Azrng.DevLogDashboard.Models;
 using Azrng.DevLogDashboard.Options;
 using Azrng.DevLogDashboard.Storage;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.Text;
 using System.Text.Json;
 
@@ -15,6 +18,48 @@ namespace DevLogDashboard.Test.Middleware;
 /// </summary>
 public class DevLogDashboardMiddlewareTest
 {
+    [Theory]
+    [InlineData(200, LogLevel.Warning, false)]
+    [InlineData(404, LogLevel.Error, false)]
+    [InlineData(500, LogLevel.Error, true)]
+    [InlineData(500, LogLevel.Critical, false)]
+    public async Task RequestLogging_ShouldApplyMinimumLevel(int status, LogLevel minimum, bool expected)
+    {
+        using var services = new ServiceCollection()
+            .AddDevLogDashboard(options => options.MinLogLevel = minimum)
+            .BuildServiceProvider();
+        var app = new ApplicationBuilder(services);
+        app.UseDevLogDashboard();
+        app.Run(context =>
+        {
+            context.Response.StatusCode = status;
+            return Task.CompletedTask;
+        });
+
+        await app.Build()(CreateContext(services, "/orders"));
+
+        services.GetRequiredService<IBackgroundLogQueue>().GetQueuedCount().Should().Be(expected ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData(LogLevel.Error, 1)]
+    [InlineData(LogLevel.Critical, 0)]
+    public async Task RequestLogging_ExceptionShouldRespectMinimumAndReachCaller(LogLevel minimum, int expected)
+    {
+        using var services = new ServiceCollection()
+            .AddDevLogDashboard(options => options.MinLogLevel = minimum)
+            .BuildServiceProvider();
+        var app = new ApplicationBuilder(services);
+        app.UseDevLogDashboard();
+        var error = new InvalidOperationException();
+        app.Run(_ => throw error);
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => app.Build()(CreateContext(services, "/orders")));
+
+        thrown.Should().BeSameAs(error);
+        services.GetRequiredService<IBackgroundLogQueue>().GetQueuedCount().Should().Be(expected);
+    }
+
     [Fact]
     public async Task InvokeAsync_WhenBasicAuthenticationIsNotConfigured_ShouldAllowAnonymousRemoteAccess()
     {

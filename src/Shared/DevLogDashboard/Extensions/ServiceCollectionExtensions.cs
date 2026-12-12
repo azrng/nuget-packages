@@ -223,7 +223,7 @@ public static class ServiceCollectionExtensions
         var level = context.Response.StatusCode >= 500 ? LogLevel.Error :
                     context.Response.StatusCode >= 400 ? LogLevel.Warning : LogLevel.Information;
 
-        if (options.OnlyLogErrors && level < LogLevel.Warning)
+        if (!options.IsEnabled(level))
         {
             return;
         }
@@ -258,6 +258,11 @@ public static class ServiceCollectionExtensions
     private static void LogException(HttpContext context, IBackgroundLogQueue logQueue, DevLogDashboardOptions options,
         string requestId, Exception ex, long elapsedMs, string environmentName)
     {
+        if (!options.IsEnabled(LogLevel.Error))
+        {
+            return;
+        }
+
         // 如果响应状态码显示成功但实际发生了异常，使用 500 作为状态码
         var actualStatusCode = context.Response.StatusCode;
         if (actualStatusCode < 400)

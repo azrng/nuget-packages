@@ -112,8 +112,9 @@ public class BackgroundLogWriterTest
 
         var logs = _generator.CreateLogEntries(5);
 
+        var batches = new Queue<List<LogEntry>>([logs]);
         queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(logs);
+            .ReturnsAsync(() => batches.TryDequeue(out var batch) ? batch : []);
         queueMock.Setup(x => x.GetQueuedCount()).Returns(0);
 
         var options = new BackgroundLogWriterOptions
@@ -150,22 +151,9 @@ public class BackgroundLogWriterTest
         var logs1 = _generator.CreateLogEntries(10);
         var logs2 = _generator.CreateLogEntries(10);
 
-        var callCount = 0;
+        var batches = new Queue<List<LogEntry>>([logs1, logs2]);
         queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() =>
-            {
-                callCount++;
-                if (callCount == 1)
-                {
-                    queueMock.Setup(x => x.GetQueuedCount()).Returns(10);
-                    return logs1;
-                }
-                else
-                {
-                    queueMock.Setup(x => x.GetQueuedCount()).Returns(0);
-                    return logs2;
-                }
-            });
+            .ReturnsAsync(() => batches.TryDequeue(out var batch) ? batch : []);
 
         var options = new BackgroundLogWriterOptions
         {
@@ -192,94 +180,47 @@ public class BackgroundLogWriterTest
 
     // ========== 异常处理测试 ==========
 
-    [Fact]
-    public async Task ExecuteAsync_WhenStoreThrows_ShouldLogAndContinue()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WhenStoreOrQueueThrows_ShouldLogAndContinue(bool failStore)
     {
-        // Arrange
-        var queueMock = new Mock<IBackgroundLogQueue>();
-        var storeMock = new Mock<ILogStore>();
-        var loggerMock = new Mock<ILogger<BackgroundLogWriter>>();
+        var queue = new Mock<IBackgroundLogQueue>();
+        var store = new Mock<ILogStore>();
+        var logger = new Mock<ILogger<BackgroundLogWriter>>();
+        var persisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new InvalidOperationException("首次读取或写入失败");
+        var logs = _generator.CreateLogEntries(1);
 
-        var logs = _generator.CreateLogEntries(5);
-
-        queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(logs);
-        queueMock.Setup(x => x.GetQueuedCount()).Returns(0);
-
-        storeMock.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Store error"));
-
-        var options = new BackgroundLogWriterOptions
+        // 只让首批失败，下一批成功写入才能证明后台任务确实恢复。
+        var reads = queue.SetupSequence(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()));
+        var writes = store.SetupSequence(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()));
+        if (failStore)
         {
-            BatchSize = 10,
-            PollInterval = TimeSpan.FromMilliseconds(100)
-        };
-
-        var writer = new BackgroundLogWriter(
-            queueMock.Object,
-            storeMock.Object,
-            loggerMock.Object,
-            options
-        );
-
-        // Act & Assert - 不应该抛出异常
-        var act = async () =>
+            reads.ReturnsAsync(logs);
+            writes.ThrowsAsync(error);
+        }
+        else
         {
-            await RunWriterForAsync(writer, TimeSpan.FromMilliseconds(200));
-        };
-        await act.Should().NotThrowAsync();
+            reads.ThrowsAsync(error);
+        }
 
-        // 验证错误被记录
-        loggerMock.Verify(
-            x => x.Log(
-                LogLevel.Error,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => true),
-                It.IsAny<Exception>(),
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.Once);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_WhenQueueThrows_ShouldLogAndContinue()
-    {
-        // Arrange
-        var queueMock = new Mock<IBackgroundLogQueue>();
-        var storeMock = new Mock<ILogStore>();
-        var loggerMock = new Mock<ILogger<BackgroundLogWriter>>();
-
-        queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Queue error"));
-
-        var options = new BackgroundLogWriterOptions
+        reads.ReturnsAsync(logs).ReturnsAsync(new List<LogEntry>());
+        writes.Returns(() =>
         {
-            BatchSize = 10,
-            PollInterval = TimeSpan.FromMilliseconds(100)
-        };
+            persisted.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
 
-        var writer = new BackgroundLogWriter(
-            queueMock.Object,
-            storeMock.Object,
-            loggerMock.Object,
-            options
-        );
+        using var writer = new BackgroundLogWriter(queue.Object, store.Object, logger.Object,
+            new BackgroundLogWriterOptions { BatchSize = 10, PollInterval = TimeSpan.FromMilliseconds(20) });
+        await writer.StartAsync(CancellationToken.None);
+        await persisted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await writer.StopAsync(CancellationToken.None);
 
-        // Act & Assert - 不应该抛出异常
-        var act = async () =>
-        {
-            await RunWriterForAsync(writer, TimeSpan.FromMilliseconds(200));
-        };
-        await act.Should().NotThrowAsync();
-
-        // 验证错误被记录
-        loggerMock.Verify(
-            x => x.Log(
-                LogLevel.Error,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => true),
-                It.IsAny<Exception>(),
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.Once);
+        logger.Verify(x => x.Log(
+            LogLevel.Error, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), error,
+            It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
     }
 
     // ========== 关闭和刷新测试 ==========
@@ -287,38 +228,32 @@ public class BackgroundLogWriterTest
     [Fact]
     public async Task ExecuteAsync_WhenCancelled_ShouldFlushRemainingLogs()
     {
-        // Arrange
-        var queueMock = new Mock<IBackgroundLogQueue>();
-        var storeMock = new Mock<ILogStore>();
-        var loggerMock = new Mock<ILogger<BackgroundLogWriter>>();
-
-        var logs = _generator.CreateLogEntries(10);
-
-        queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(logs);
-        queueMock.Setup(x => x.GetQueuedCount()).Returns(10);
-
-        var options = new BackgroundLogWriterOptions
+        var queue = new BackgroundLogQueue();
+        var store = new Mock<ILogStore>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logs = _generator.CreateLogEntries(3);
+        foreach (var log in logs)
         {
-            BatchSize = 10,
-            PollInterval = TimeSpan.FromMilliseconds(100)
-        };
+            await queue.QueueLogEntryAsync(log);
+        }
 
-        var writer = new BackgroundLogWriter(
-            queueMock.Object,
-            storeMock.Object,
-            loggerMock.Object,
-            options
-        );
+        // 让首次初始化等待停机信号，确保三条日志均由关闭阶段写入。
+        store.Setup(x => x.InitializeAsync(It.IsAny<CancellationToken>()))
+            .Returns<CancellationToken>(token => started.TrySetResult()
+                ? Task.Delay(Timeout.InfiniteTimeSpan, token)
+                : Task.CompletedTask);
+        using var writer = new BackgroundLogWriter(queue, store.Object, Mock.Of<ILogger<BackgroundLogWriter>>(),
+            new BackgroundLogWriterOptions { BatchSize = 2 });
 
-        // Act - 先启动服务
-        await RunWriterForAsync(writer, TimeSpan.FromMilliseconds(200));
+        await writer.StartAsync(CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await writer.StopAsync(CancellationToken.None);
 
-        // Assert - 应该调用 AddBatchAsync 至少一次
-        storeMock.Verify(x => x.AddBatchAsync(
-            It.IsAny<IEnumerable<LogEntry>>(),
-            It.IsAny<CancellationToken>()
-        ), Times.AtLeastOnce());
+        queue.GetQueuedCount().Should().Be(0);
+        store.Verify(x => x.AddBatchAsync(It.Is<IEnumerable<LogEntry>>(batch => batch.SequenceEqual(logs.Take(2))),
+            It.IsAny<CancellationToken>()), Times.Once);
+        store.Verify(x => x.AddBatchAsync(It.Is<IEnumerable<LogEntry>>(batch => batch.SequenceEqual(logs.Skip(2))),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -374,36 +309,32 @@ public class BackgroundLogWriterTest
     [Fact]
     public async Task ExecuteAsync_ShouldRespectBatchSize()
     {
-        // Arrange
-        var queueMock = new Mock<IBackgroundLogQueue>();
-        var storeMock = new Mock<ILogStore>();
-        var loggerMock = new Mock<ILogger<BackgroundLogWriter>>();
-
-        var batchSize = 5;
-        var logs = _generator.CreateLogEntries(10);
-
-        queueMock.Setup(x => x.DequeueBatchAsync(batchSize, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(logs.Take(batchSize).ToList());
-        queueMock.Setup(x => x.GetQueuedCount()).Returns(10);
-
-        var options = new BackgroundLogWriterOptions
+        var queue = new BackgroundLogQueue();
+        foreach (var log in _generator.CreateLogEntries(12))
         {
-            BatchSize = batchSize,
-            PollInterval = TimeSpan.FromMilliseconds(100)
-        };
+            await queue.QueueLogEntryAsync(log);
+        }
 
-        var writer = new BackgroundLogWriter(
-            queueMock.Object,
-            storeMock.Object,
-            loggerMock.Object,
-            options
-        );
+        var sizes = new List<int>();
+        var store = new Mock<ILogStore>();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<LogEntry>, CancellationToken>((batch, _) =>
+            {
+                sizes.Add(batch.Count());
+                if (sizes.Count == 3)
+                {
+                    completed.TrySetResult();
+                }
+            });
 
-        // Act
-        await RunWriterForAsync(writer, TimeSpan.FromMilliseconds(200));
+        using var writer = new BackgroundLogWriter(queue, store.Object, Mock.Of<ILogger<BackgroundLogWriter>>(),
+            new BackgroundLogWriterOptions { BatchSize = 5, PollInterval = TimeSpan.FromSeconds(30) });
+        await writer.StartAsync(CancellationToken.None);
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await writer.StopAsync(CancellationToken.None);
 
-        // Assert - 应该使用指定的批量大小
-        queueMock.Verify(x => x.DequeueBatchAsync(batchSize, It.IsAny<CancellationToken>()), Times.AtLeastOnce());
+        sizes.Should().Equal(5, 5, 2);
     }
 
     // ========== 轮询间隔测试 ==========
@@ -492,8 +423,9 @@ public class BackgroundLogWriterTest
 
         var logs = _generator.CreateLogEntries(5);
 
+        var batches = new Queue<List<LogEntry>>([logs]);
         queueMock.Setup(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(logs);
+            .ReturnsAsync(() => batches.TryDequeue(out var batch) ? batch : []);
         queueMock.Setup(x => x.GetQueuedCount()).Returns(0);
 
         var options = new BackgroundLogWriterOptions

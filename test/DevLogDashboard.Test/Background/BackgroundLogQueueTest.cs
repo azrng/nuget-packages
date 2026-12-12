@@ -378,17 +378,14 @@ public class BackgroundLogQueueTest
             await queue.QueueLogEntryAsync(entry);
         }
 
-        // Act - 并发出队
-        var allBatches = await Task.WhenAll(Enumerable.Range(0, 5).Select(i =>
-            queue.DequeueBatchAsync(20, CancellationToken.None).AsTask()
-        ));
+        // 每个消费者最多读取十条，避免队列耗尽后仍有消费者等待首条消息。
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var allBatches = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ =>
+            Task.Run(async () => await queue.DequeueBatchAsync(10, timeout.Token))));
 
-        // Assert - 总数应该不超过 50，没有重复
-        var totalCount = allBatches.Sum(b => b.Count);
-        totalCount.Should().BeLessOrEqualTo(50);
-
-        var allIds = allBatches.SelectMany(b => b.Select(e => e.Id)).ToHashSet();
-        allIds.Count.Should().Be(totalCount); // 没有重复的 ID
+        var allIds = allBatches.SelectMany(batch => batch).Select(entry => entry.Id);
+        allIds.Should().BeEquivalentTo(Enumerable.Range(0, 50).Select(i => i.ToString()));
+        queue.GetQueuedCount().Should().Be(0);
     }
 
     // ========== 边界条件测试 ==========

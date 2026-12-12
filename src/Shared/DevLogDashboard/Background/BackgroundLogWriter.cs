@@ -9,6 +9,9 @@ namespace Azrng.DevLogDashboard.Background;
 /// </summary>
 public class BackgroundLogWriter : BackgroundService
 {
+    private static readonly AsyncLocal<bool> WriterContext = new();
+    internal static bool IsWriting => WriterContext.Value;
+
     private readonly IBackgroundLogQueue _queue;
     private readonly ILogStore _logStore;
     private readonly ILogger<BackgroundLogWriter> _logger;
@@ -31,6 +34,8 @@ public class BackgroundLogWriter : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // 仅标记后台任务的异步上下文，防止写入器及自定义存储的诊断日志再次入队。
+        WriterContext.Value = true;
         _logger.LogInformation("Background log writer started.");
 
         try
@@ -52,10 +57,8 @@ public class BackgroundLogWriter : BackgroundService
                         await _logStore.AddBatchAsync(batch, stoppingToken);
                         _logger.LogDebug("Persisted {Count} log entries.", batch.Count);
 
-                        if (_queue.GetQueuedCount() >= _options.BatchSize)
-                        {
-                            continue;
-                        }
+                        // 通道为空时读取会异步等待，已有的尾批无需再等一个轮询周期。
+                        continue;
                     }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -173,7 +176,7 @@ public class BackgroundLogWriterOptions
     public int BatchSize { get; set; } = 100;
 
     /// <summary>
-    /// Delay between polling attempts when the queue is idle.
+    /// 初始化或写入失败、队列返回空批次后再次尝试的间隔，默认一秒。
     /// </summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
 

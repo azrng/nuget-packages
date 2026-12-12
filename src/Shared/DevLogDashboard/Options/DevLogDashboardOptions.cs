@@ -21,14 +21,19 @@ public class DevLogDashboardOptions
     public int MaxLogCount { get; set; } = 10000;
 
     /// <summary>
-    /// 是否只记录错误级别的日志（默认：false，记录所有级别）
+    /// 启用后仅记录 Warning 及以上级别，并同时遵守 MinLogLevel，默认关闭。
     /// </summary>
     public bool OnlyLogErrors { get; set; } = false;
 
     /// <summary>
-    /// 最低日志级别（默认：Trace）
+    /// 应用日志、请求结束和异常日志的最低级别，默认为 Trace。
     /// </summary>
     public LogLevel MinLogLevel { get; set; } = LogLevel.Trace;
+
+    internal bool IsEnabled(LogLevel level)
+    {
+        return level != LogLevel.None && level >= MinLogLevel && (!OnlyLogErrors || level >= LogLevel.Warning);
+    }
 
     /// <summary>
     /// Basic 认证配置

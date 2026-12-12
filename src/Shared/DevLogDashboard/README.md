@@ -18,7 +18,7 @@
 ### 1. 安装 NuGet 包
 
 ```bash
-dotnet add package Azrng.DevLogDashboard
+dotnet add package Azrng.DevLogDashboard --version 1.0.0-preview.5
 ```
 
 ### 2. 配置服务
@@ -105,8 +105,8 @@ public class ValuesController : ControllerBase
 |------|------|--------|------|
 | `EndpointPath` | string | `/dev-logs` | 仪表板访问路径 |
 | `MaxLogCount` | int | 10000 | 最大存储日志条数（仅内存存储） |
-| `OnlyLogErrors` | bool | false | 是否只记录错误日志 |
-| `MinLogLevel` | LogLevel | Trace | 最低日志级别 |
+| `OnlyLogErrors` | bool | false | 启用后只记录 Warning 及以上级别，同时遵守 `MinLogLevel` |
+| `MinLogLevel` | LogLevel | Trace | 应用日志、请求结束和异常日志的最低级别 |
 | `BasicAuthentication` | DevLogDashboardBasicAuthenticationOptions | null | 配置后启用内置 Basic 认证；未配置时允许匿名访问 |
 | `ApplicationName` | string | - | 应用名称 |
 | `ApplicationVersion` | string | - | 应用版本 |
@@ -127,8 +127,10 @@ public class ValuesController : ControllerBase
 | 选项 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `BatchSize` | int | 100 | 每次批量写入的日志条数 |
-| `PollInterval` | TimeSpan | 1 秒 | 队列空闲时的轮询间隔 |
+| `PollInterval` | TimeSpan | 1 秒 | 初始化或写入失败、队列返回空批次后的等待间隔 |
 | `ShutdownFlushTimeout` | TimeSpan | 5 秒 | 应用停止时允许 flush 剩余日志的最长时间 |
+
+内置队列为空时会等待新日志，有日志时立即取出，每批最多写入 `BatchSize` 条。写入器及其调用的存储实现产生的诊断日志由宿主的其他日志提供程序处理，避免循环写入面板。
 
 ## 高级用法
 
@@ -430,6 +432,8 @@ using (var scope = app.Services.CreateScope())
 | `source` | 日志来源 |
 | `exception` | 异常信息 |
 | `application` | 应用名称 |
+
+内存存储还支持按结构化属性搜索，例如 `correlationId = "abc-123"`。查询会优先匹配原始属性名，未命中时忽略大小写查找。
 
 ### 快捷搜索
 

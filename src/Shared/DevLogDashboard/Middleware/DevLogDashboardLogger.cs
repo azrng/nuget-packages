@@ -46,12 +46,7 @@ public class DevLogDashboardLogger : ILogger
 
     public bool IsEnabled(LogLevel logLevel)
     {
-        if (_options.OnlyLogErrors && logLevel < LogLevel.Warning)
-        {
-            return false;
-        }
-
-        return logLevel >= _options.MinLogLevel;
+        return _options.IsEnabled(logLevel) && !BackgroundLogWriter.IsWriting;
     }
 
     IDisposable ILogger.BeginScope<TState>(TState state)

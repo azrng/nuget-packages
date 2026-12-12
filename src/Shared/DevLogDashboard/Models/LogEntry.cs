@@ -153,7 +153,7 @@ public class LogEntry
             { nameof(RequestPath), RequestPath },
             { nameof(RequestMethod), RequestMethod },
             { nameof(ResponseStatusCode), ResponseStatusCode?.ToString() },
-            { nameof(ElapsedMilliseconds), ElapsedMilliseconds?.ToString("F2") + "ms" },
+            { nameof(ElapsedMilliseconds), ElapsedMilliseconds is double elapsed ? $"{elapsed:F2}ms" : null },
             { nameof(ThreadId), ThreadId?.ToString() },
             { nameof(ThreadName), ThreadName },
             { nameof(ProcessId), ProcessId?.ToString() },
