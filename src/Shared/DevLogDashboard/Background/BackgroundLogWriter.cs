@@ -1,3 +1,4 @@
+using Azrng.DevLogDashboard.Models;
 using Azrng.DevLogDashboard.Storage;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -16,9 +17,11 @@ public class BackgroundLogWriter : BackgroundService
     private readonly ILogStore _logStore;
     private readonly ILogger<BackgroundLogWriter> _logger;
     private readonly BackgroundLogWriterOptions _options;
-    private readonly SemaphoreSlim _initializeLock = new(1, 1);
-
-    private volatile bool _initialized;
+    private const int MaxWriteFailures = 3;
+    // 单个后台任务顺序执行正常写入和停机刷新，失败批次不放回可能已满的队列。
+    private bool _initialized;
+    private List<LogEntry>? _pendingBatch;
+    private int _writeFailures;
 
     public BackgroundLogWriter(
         IBackgroundLogQueue queue,
@@ -40,127 +43,91 @@ public class BackgroundLogWriter : BackgroundService
 
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                try
-                {
-                    if (!await EnsureInitializedAsync(stoppingToken))
-                    {
-                        await Task.Delay(_options.PollInterval, stoppingToken);
-                        continue;
-                    }
-
-                    var batch = await _queue.DequeueBatchAsync(_options.BatchSize, stoppingToken);
-
-                    if (batch.Count > 0)
-                    {
-                        await _logStore.AddBatchAsync(batch, stoppingToken);
-                        _logger.LogDebug("Persisted {Count} log entries.", batch.Count);
-
-                        // 通道为空时读取会异步等待，已有的尾批无需再等一个轮询周期。
-                        continue;
-                    }
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to persist queued log entries.");
-                }
-
-                await Task.Delay(_options.PollInterval, stoppingToken);
-            }
+            await ProcessBatchesAsync(stoppingToken, flushing: false);
         }
         finally
         {
-            using var shutdownCts = new CancellationTokenSource(_options.ShutdownFlushTimeout);
-            await FlushRemainingLogsAsync(shutdownCts.Token);
+            // 宿主已取消正常写入，使用独立的停机预算继续处理未确认的批次。
+            using var shutdown = new CancellationTokenSource(_options.ShutdownFlushTimeout);
+            await ProcessBatchesAsync(shutdown.Token, flushing: true);
+            if (shutdown.IsCancellationRequested)
+            {
+                _logger.LogError("日志刷新超时，当前批次未确认写入 {Count} 条，队列剩余 {Remaining} 条。",
+                    _pendingBatch?.Count ?? 0, _queue.GetQueuedCount());
+            }
+
             _logger.LogInformation("Background log writer stopped.");
         }
     }
 
-    private async Task FlushRemainingLogsAsync(CancellationToken cancellationToken)
+    private async Task ProcessBatchesAsync(CancellationToken token, bool flushing)
     {
         try
         {
-            if (!await EnsureInitializedAsync(cancellationToken))
+            while (!token.IsCancellationRequested)
             {
-                return;
-            }
-
-            var remainingCount = _queue.GetQueuedCount();
-            if (remainingCount == 0)
-            {
-                return;
-            }
-
-            _logger.LogInformation("Flushing {Count} remaining log entries before shutdown.", remainingCount);
-
-            while (_queue.GetQueuedCount() > 0 && !cancellationToken.IsCancellationRequested)
-            {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromMilliseconds(250));
-
-                var batch = await _queue.DequeueBatchAsync(_options.BatchSize, cts.Token);
-                if (batch.Count == 0)
+                try
                 {
-                    break;
+                    if (_pendingBatch == null && flushing && _queue.GetQueuedCount() == 0)
+                    {
+                        return;
+                    }
+
+                    if (!_initialized)
+                    {
+                        await _logStore.InitializeAsync(token);
+                        _initialized = true;
+                    }
+
+                    _pendingBatch ??= await _queue.DequeueBatchAsync(_options.BatchSize, token);
+                    if (_pendingBatch.Count > 0)
+                    {
+                        var count = _pendingBatch.Count;
+                        await _logStore.AddBatchAsync(_pendingBatch, token);
+                        _pendingBatch = null;
+                        _writeFailures = 0;
+                        _logger.LogDebug("Persisted {Count} log entries.", count);
+                        continue;
+                    }
+
+                    _pendingBatch = null;
+                    if (flushing)
+                    {
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    // 取消不算写入失败，停机刷新时仍须优先处理当前批次。
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (_pendingBatch == null)
+                    {
+                        _logger.LogError(ex, "初始化日志存储或读取队列失败。");
+                    }
+                    else if (++_writeFailures >= MaxWriteFailures)
+                    {
+                        // 单个不可写入的批次不能永久阻塞后续日志。
+                        _logger.LogError(ex, "日志批次连续失败 {Attempts} 次，未确认写入 {Count} 条，跳过该批次。",
+                            _writeFailures, _pendingBatch.Count);
+                        _pendingBatch = null;
+                        _writeFailures = 0;
+                        continue;
+                    }
+                    else
+                    {
+                        _logger.LogError(ex, "日志批次第 {Attempt} 次写入失败，将重试原批次。", _writeFailures);
+                    }
                 }
 
-                await _logStore.AddBatchAsync(batch, cancellationToken);
-                _logger.LogInformation(
-                    "Flushed {Count} log entries, {Remaining} remaining.",
-                    batch.Count,
-                    _queue.GetQueuedCount());
+                await Task.Delay(_options.PollInterval, token);
             }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Failed while flushing remaining log entries.");
-        }
-    }
-
-    private async Task<bool> EnsureInitializedAsync(CancellationToken cancellationToken)
-    {
-        if (_initialized)
-        {
-            return true;
-        }
-
-        try
-        {
-            await _initializeLock.WaitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-
-        try
-        {
-            if (_initialized)
-            {
-                return true;
-            }
-
-            await _logStore.InitializeAsync(cancellationToken);
-            _initialized = true;
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to initialize the log store.");
-            return false;
-        }
-        finally
-        {
-            _initializeLock.Release();
+            // 等待重试时收到停机信号，保留当前批次。
         }
     }
 }

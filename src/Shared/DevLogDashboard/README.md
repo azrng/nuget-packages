@@ -34,7 +34,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDevLogDashboard(options =>
 {
     options.EndpointPath = "/dev-logs";      // 仪表板访问路径
-    options.MaxLogCount = 10000;             // 最大存储日志数（仅内存存储）
+    options.MaxLogCount = 10000;             // 后台队列容量与内置内存存储上限
     options.ApplicationName = "MyApi";       // 应用名称
     options.ApplicationVersion = "1.0.0";    // 应用版本
 });
@@ -104,7 +104,7 @@ public class ValuesController : ControllerBase
 | 选项 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `EndpointPath` | string | `/dev-logs` | 仪表板访问路径 |
-| `MaxLogCount` | int | 10000 | 最大存储日志条数（仅内存存储） |
+| `MaxLogCount` | int | 10000 | 后台队列容量，同时控制内置内存存储的保留条数 |
 | `OnlyLogErrors` | bool | false | 启用后只记录 Warning 及以上级别，同时遵守 `MinLogLevel` |
 | `MinLogLevel` | LogLevel | Trace | 应用日志、请求结束和异常日志的最低级别 |
 | `BasicAuthentication` | DevLogDashboardBasicAuthenticationOptions | null | 配置后启用内置 Basic 认证；未配置时允许匿名访问 |
@@ -131,6 +131,13 @@ public class ValuesController : ControllerBase
 | `ShutdownFlushTimeout` | TimeSpan | 5 秒 | 应用停止时允许 flush 剩余日志的最长时间 |
 
 内置队列为空时会等待新日志，有日志时立即取出，每批最多写入 `BatchSize` 条。写入器及其调用的存储实现产生的诊断日志由宿主的其他日志提供程序处理，避免循环写入面板。
+
+### 写入失败与停机（开发分支，尚未发布）
+
+- 写入失败时，后台任务保留原批次，等待 `PollInterval` 后优先重试。连续失败 3 次会向宿主记录未确认条数并跳过该批，避免后续日志一直被阻塞。
+- 停机取消正在进行的写入时，先在 `ShutdownFlushTimeout` 内重试未确认的批次，再刷新队列。存储实现需要响应取消令牌。
+- 同一批次可能多次到达存储。自定义存储应按 `LogEntry.Id` 去重，全部成功才返回，失败时抛出异常。写入器无法判断一次失败前已有多少条落库。
+- 队列在内存中，满时淘汰最早的待写日志。进程退出、刷新超时或持续写入失败都可能丢失日志。面板适合开发调试，不保证持久投递。
 
 ## 高级用法
 
@@ -191,9 +198,9 @@ public interface ILogStore
     Task InitializeAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 异步添加日志
+    /// 批量写入，按日志 ID 去重，失败时抛出异常
     /// </summary>
-    ValueTask AddAsync(LogEntry? entry, CancellationToken cancellationToken = default);
+    ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 查询日志（支持分页、过滤、排序）
@@ -248,7 +255,7 @@ builder.Services.AddDevLogDashboard(sp =>
     var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
 
     var connectionString = config.GetConnectionString("LogConnection")
-        ?? "Host=localhost;Port=5432;Username=postgres;Password=123456;Database=logs";
+        ?? throw new InvalidOperationException("缺少 LogConnection 连接字符串");
 
     var logger = loggerFactory.CreateLogger<MyDatabaseLogStore>();
     return new MyDatabaseLogStore(connectionString, logger);
@@ -259,155 +266,37 @@ builder.Services.AddDevLogDashboard(sp =>
 });
 ```
 
-### PostgreSQL 存储示例
+### PostgreSQL 批量写入示例
 
-以下是一个完整的 PostgreSQL 存储实现示例：
+下面的片段演示重试时如何避免重复插入。宿主需引用 Npgsql，通过配置提供 `_connectionString`，并在 `InitializeAsync` 中确保 `dev_logs.id` 为主键或有唯一约束。示例仅展示写入所需的四个字段，其他字段和查询方法按业务需要实现。
 
 ```csharp
-using Azrng.DevLogDashboard.Storage;
-using Azrng.DevLogDashboard.Models;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Configuration;
-using Npgsql;
-using System.Text.Json;
-
-public class PgSqlLogStore : ILogStore
+public async ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, CancellationToken cancellationToken = default)
 {
-    private readonly string _connectionString;
-    private readonly ILogger<PgSqlLogStore> _logger;
-    private readonly SemaphoreSlim _initLock = new(1, 1);
-    private volatile bool _initialized;
+    await using var conn = new NpgsqlConnection(_connectionString);
+    await conn.OpenAsync(cancellationToken);
+    await using var transaction = await conn.BeginTransactionAsync(cancellationToken);
 
-    public PgSqlLogStore(IConfiguration configuration, ILogger<PgSqlLogStore> logger)
+    const string sql = @"
+        INSERT INTO dev_logs (id, timestamp, level, message)
+        VALUES (@id, @timestamp, @level, @message)
+        ON CONFLICT (id) DO NOTHING";
+
+    foreach (var entry in entries)
     {
-        var connectionString = configuration.GetConnectionString("PostgresConnection");
-        _connectionString = string.IsNullOrEmpty(connectionString)
-            ? "Host=localhost;Port=5432;Username=postgres;Password=123456;Database=dev_log"
-            : connectionString;
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            await using var conn = new NpgsqlConnection(_connectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS dev_logs (
-                    id VARCHAR(50) PRIMARY KEY,
-                    request_id VARCHAR(50),
-                    timestamp TIMESTAMP NOT NULL,
-                    level VARCHAR(20) NOT NULL,
-                    message TEXT,
-                    request_path VARCHAR(500),
-                    request_method VARCHAR(10),
-                    response_status_code INTEGER,
-                    elapsed_milliseconds BIGINT,
-                    source VARCHAR(200),
-                    exception TEXT,
-                    stack_trace TEXT,
-                    machine_name VARCHAR(200),
-                    application VARCHAR(200),
-                    app_version VARCHAR(50),
-                    environment VARCHAR(50),
-                    process_id INTEGER,
-                    thread_id INTEGER,
-                    logger VARCHAR(200),
-                    action_id VARCHAR(100),
-                    action_name VARCHAR(200),
-                    properties JSONB,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_dev_logs_timestamp ON dev_logs(timestamp DESC);
-                CREATE INDEX IF NOT EXISTS idx_dev_logs_request_id ON dev_logs(request_id);
-                CREATE INDEX IF NOT EXISTS idx_dev_logs_level ON dev_logs(level);
-                CREATE INDEX IF NOT EXISTS idx_dev_logs_application ON dev_logs(application);
-
-                CREATE INDEX IF NOT EXISTS idx_dev_logs_properties_gin ON dev_logs USING gin(properties);";
-
-            await using var cmd = new NpgsqlCommand(sql, conn);
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-
-            _logger.LogInformation("PostgreSQL 日志表初始化成功");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "初始化数据库失败：{Message}", ex.Message);
-            throw;
-        }
-    }
-
-    public async ValueTask AddAsync(LogEntry? entry, CancellationToken cancellationToken = default)
-    {
-        if (entry == null) return;
-
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(cancellationToken);
-
-        const string sql = @"
-            INSERT INTO dev_logs (
-                id, request_id, timestamp, level, message,
-                request_path, request_method, response_status_code, elapsed_milliseconds,
-                source, exception, stack_trace, machine_name, application, app_version,
-                environment, process_id, thread_id, logger, action_id, action_name, properties
-            ) VALUES (
-                @Id, @RequestId, @Timestamp, @Level, @Message,
-                @RequestPath, @RequestMethod, @ResponseStatusCode, @ElapsedMilliseconds,
-                @Source, @Exception, @StackTrace, @MachineName, @Application, @AppVersion,
-                @Environment, @ProcessId, @ThreadId, @Logger, @ActionId, @ActionName,
-                @Properties::jsonb
-            )";
-
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        // 添加参数...
+        await using var cmd = new NpgsqlCommand(sql, conn, transaction);
+        cmd.Parameters.AddWithValue("id", entry.Id);
+        cmd.Parameters.AddWithValue("timestamp", entry.Timestamp);
+        cmd.Parameters.AddWithValue("level", entry.Level.ToString());
+        cmd.Parameters.AddWithValue("message", entry.Message);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    // 实现其他方法...
+    await transaction.CommitAsync(cancellationToken);
 }
 ```
 
-使用 PostgreSQL 存储：
-
-```csharp
-builder.Services.AddDevLogDashboard<PgSqlLogStore>(options =>
-{
-    options.EndpointPath = "/dev-logs";
-    options.ApplicationName = "MyApi";
-    options.ApplicationVersion = "1.0.0";
-});
-
-var app = builder.Build();
-
-// 初始化存储（如果需要）
-using (var scope = app.Services.CreateScope())
-{
-    var logStore = scope.ServiceProvider.GetRequiredService<ILogStore>();
-    try
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await logStore.InitializeAsync(cts.Token);
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"LogStore 初始化失败: {ex.Message}");
-        // 继续启动，不影响应用运行
-    }
-}
-```
-
-配置连接字符串（appsettings.json）：
-
-```json
-{
-  "ConnectionStrings": {
-    "PostgresConnection": "Host=localhost;Port=5432;Username=postgres;Password=your_password;Database=dev_log"
-  }
-}
-```
+写入器会在第一次写入前调用 `InitializeAsync`，初始化失败后按 `PollInterval` 重试。请确保初始化可重复执行。
 
 ## 搜索语法
 

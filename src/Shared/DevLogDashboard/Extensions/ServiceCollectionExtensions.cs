@@ -21,18 +21,18 @@ public static class ServiceCollectionExtensions
     private static readonly int RuntimeProcessId = Environment.ProcessId;
 
     /// <summary>
-    /// Add DevLogDashboard services with custom log store type.
+    /// 注册指定类型的日志存储并配置仪表板，使用默认后台写入设置。
     /// </summary>
     public static IServiceCollection AddDevLogDashboard<TLogStore>(
         this IServiceCollection services,
-        Action<DevLogDashboardOptions>? configureOptions = null)
+        Action<DevLogDashboardOptions>? configureOptions)
         where TLogStore : class, ILogStore
     {
         return services.AddDevLogDashboard<TLogStore>(configureOptions, null);
     }
 
     /// <summary>
-    /// Add DevLogDashboard services with custom log store type and background queue options.
+    /// 注册指定类型的日志存储，可分别配置仪表板和后台写入，省略时使用默认设置。
     /// </summary>
     public static IServiceCollection AddDevLogDashboard<TLogStore>(
         this IServiceCollection services,
@@ -44,7 +44,15 @@ public static class ServiceCollectionExtensions
         var backgroundOptions = CreateBackgroundOptions(configureBackgroundOptions);
 
         services.AddSingleton(options);
-        services.AddSingleton<ILogStore, TLogStore>();
+        if (typeof(TLogStore) == typeof(InMemoryLogStore))
+        {
+            services.AddSingleton<ILogStore>(_ => new InMemoryLogStore(options.MaxLogCount));
+        }
+        else
+        {
+            services.AddSingleton<ILogStore, TLogStore>();
+        }
+
         return RegisterCommonServices(services, backgroundOptions);
     }
 
@@ -65,19 +73,13 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Add DevLogDashboard services.
+    /// 使用内置内存存储注册日志仪表板。
     /// </summary>
     public static IServiceCollection AddDevLogDashboard(
         this IServiceCollection services,
         Action<DevLogDashboardOptions>? configureOptions = null)
     {
-        var options = CreateOptions(configureOptions);
-        var backgroundOptions = CreateBackgroundOptions(null);
-
-        services.AddSingleton(options);
-        services.AddSingleton<ILogStore>(sp =>
-            new InMemoryLogStore(options.MaxLogCount));
-        return RegisterCommonServices(services, backgroundOptions);
+        return services.AddDevLogDashboard<InMemoryLogStore>(configureOptions);
     }
 
     private static DevLogDashboardOptions CreateOptions(Action<DevLogDashboardOptions>? configureOptions)

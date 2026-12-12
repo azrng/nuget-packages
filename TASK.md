@@ -18,6 +18,7 @@
 
 | ID | 任务名称 | 状态 | 更新时间 |
 |----|----------|------|----------|
+| T182 | DevLogDashboard 写入重试与发布前审查 | DONE | 2026-12-12 |
 | T181 | RabbitMQ 2.0 可靠性修复与简化接入 | DONE | 2026-12-12 |
 | T180 | DevLogDashboard 日志查询与后台写入修复 | DONE | 2026-12-12 |
 | T179 | Azrng.Core LocalLogHelper 热路径同步刷盘整改：WriteMyLogs 纯入队、队列硬上限+丢弃计数、后台唤醒/优雅取消，升 2.1.0 | DONE | 2026-11-25 |

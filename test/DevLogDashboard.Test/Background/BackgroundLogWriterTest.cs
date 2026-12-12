@@ -192,12 +192,11 @@ public class BackgroundLogWriterTest
         var error = new InvalidOperationException("首次读取或写入失败");
         var logs = _generator.CreateLogEntries(1);
 
-        // 只让首批失败，下一批成功写入才能证明后台任务确实恢复。
+        // 只触发一次异常，验证后台任务恢复后仍可写入。
         var reads = queue.SetupSequence(x => x.DequeueBatchAsync(10, It.IsAny<CancellationToken>()));
         var writes = store.SetupSequence(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()));
         if (failStore)
         {
-            reads.ReturnsAsync(logs);
             writes.ThrowsAsync(error);
         }
         else
@@ -224,6 +223,157 @@ public class BackgroundLogWriterTest
     }
 
     // ========== 关闭和刷新测试 ==========
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ExecuteAsync_ShouldRetrySameBatchBeforeNextAndLimitFailures(int failures)
+    {
+        var queue = new BackgroundLogQueue();
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "a" });
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "b" });
+        var store = new Mock<ILogStore>();
+        var logger = new Mock<ILogger<BackgroundLogWriter>>();
+        var attempts = new List<string>();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Returns<IEnumerable<LogEntry>, CancellationToken>((batch, _) =>
+            {
+                var id = batch.Single().Id;
+                attempts.Add(id);
+                if (id == "b")
+                {
+                    finished.TrySetResult();
+                }
+                else if (attempts.Count <= failures)
+                {
+                    throw new IOException("模拟写入失败");
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        using var writer = new BackgroundLogWriter(queue, store.Object, logger.Object,
+            new BackgroundLogWriterOptions { BatchSize = 1, PollInterval = TimeSpan.FromMilliseconds(5) });
+        await writer.StartAsync(CancellationToken.None);
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await writer.StopAsync(CancellationToken.None);
+
+        attempts.Should().Equal(Enumerable.Repeat("a", Math.Min(failures + 1, 3)).Append("b"));
+        logger.Verify(x => x.Log(LogLevel.Error, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => (state.ToString() ?? string.Empty).Contains("未确认写入 1 条")),
+            It.IsAny<Exception>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            failures == 3 ? Times.Once() : Times.Never());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopAsync_ShouldRetryInterruptedBatchBeforeQueuedEntries(bool stopDuringWrite)
+    {
+        var queue = new BackgroundLogQueue();
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "a" });
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "b" });
+        var store = new Mock<ILogStore>();
+        var attempts = new List<string>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Returns<IEnumerable<LogEntry>, CancellationToken>((batch, token) =>
+            {
+                attempts.Add(batch.Single().Id);
+                if (started.TrySetResult())
+                {
+                    if (stopDuringWrite)
+                    {
+                        return new ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, token));
+                    }
+
+                    throw new IOException("等待重试时停机");
+                }
+
+                token.ThrowIfCancellationRequested();
+                return ValueTask.CompletedTask;
+            });
+
+        using var writer = new BackgroundLogWriter(queue, store.Object, Mock.Of<ILogger<BackgroundLogWriter>>(),
+            new BackgroundLogWriterOptions { BatchSize = 1, PollInterval = TimeSpan.FromMinutes(1) });
+        await writer.StartAsync(CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await writer.StopAsync(CancellationToken.None);
+
+        attempts.Should().Equal("a", "a", "b");
+        queue.GetQueuedCount().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PartialWriteShouldReplayOriginalIdsForDeduplication()
+    {
+        var queue = new BackgroundLogQueue();
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "first" });
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "second" });
+        var store = new Mock<ILogStore>();
+        var savedIds = new HashSet<string>();
+        var attempts = new List<string[]>();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Returns<IEnumerable<LogEntry>, CancellationToken>((batch, _) =>
+            {
+                var ids = batch.Select(entry => entry.Id).ToArray();
+                attempts.Add(ids);
+                foreach (var id in ids)
+                {
+                    // 模拟存储按主键去重，首次提交第一条后连接中断。
+                    savedIds.Add(id);
+                    if (attempts.Count == 1)
+                    {
+                        throw new IOException("部分写入后连接中断");
+                    }
+                }
+
+                completed.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+
+        using var writer = new BackgroundLogWriter(queue, store.Object, Mock.Of<ILogger<BackgroundLogWriter>>(),
+            new BackgroundLogWriterOptions { PollInterval = TimeSpan.FromMilliseconds(5) });
+        await writer.StartAsync(CancellationToken.None);
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await writer.StopAsync(CancellationToken.None);
+
+        attempts.Should().HaveCount(2);
+        attempts[1].Should().Equal(attempts[0]);
+        savedIds.Should().BeEquivalentTo("first", "second");
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldRespectFlushTimeoutWithOnlyAnUnconfirmedBatch()
+    {
+        var queue = new BackgroundLogQueue();
+        await queue.QueueLogEntryAsync(new LogEntry { Id = "pending" });
+        var store = new Mock<ILogStore>();
+        var logger = new Mock<ILogger<BackgroundLogWriter>>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        store.Setup(x => x.AddBatchAsync(It.IsAny<IEnumerable<LogEntry>>(), It.IsAny<CancellationToken>()))
+            .Returns<IEnumerable<LogEntry>, CancellationToken>((_, token) =>
+            {
+                attempts++;
+                started.TrySetResult();
+                return new ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, token));
+            });
+
+        using var writer = new BackgroundLogWriter(queue, store.Object, logger.Object,
+            new BackgroundLogWriterOptions { ShutdownFlushTimeout = TimeSpan.FromMilliseconds(100) });
+        await writer.StartAsync(CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await writer.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+
+        attempts.Should().Be(2);
+        logger.Verify(x => x.Log(LogLevel.Error, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => (state.ToString() ?? string.Empty).Contains("日志刷新超时")),
+            null, It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+    }
 
     [Fact]
     public async Task ExecuteAsync_WhenCancelled_ShouldFlushRemainingLogs()

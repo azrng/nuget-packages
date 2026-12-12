@@ -1,10 +1,52 @@
+using Azrng.DevLogDashboard.Background;
+using Azrng.DevLogDashboard.Extensions;
+using Azrng.DevLogDashboard.Models;
 using Azrng.DevLogDashboard.Options;
+using Azrng.DevLogDashboard.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Azrng.DevLogDashboard.Test.Options;
 
 public class DevLogDashboardOptionsTests
 {
+    [Fact]
+    public void GenericRegistration_ShouldSupportDefaultsAndNamedBackgroundOptions()
+    {
+        using var defaults = new ServiceCollection()
+            .AddDevLogDashboard<InMemoryLogStore>()
+            .BuildServiceProvider();
+        using var configured = new ServiceCollection()
+            .AddDevLogDashboard<InMemoryLogStore>(configureBackgroundOptions: options => options.BatchSize = 7)
+            .BuildServiceProvider();
+
+        defaults.GetRequiredService<ILogStore>().Should().BeOfType<InMemoryLogStore>();
+        configured.GetRequiredService<BackgroundLogWriterOptions>().BatchSize.Should().Be(7);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InMemoryRegistration_ShouldApplyCapacityWithOrWithoutBackgroundOptions(bool generic)
+    {
+        var services = new ServiceCollection();
+        if (generic)
+        {
+            services.AddDevLogDashboard<InMemoryLogStore>(o => o.MaxLogCount = 2, b => b.BatchSize = 1);
+        }
+        else
+        {
+            services.AddDevLogDashboard(o => o.MaxLogCount = 2);
+        }
+
+        using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<ILogStore>();
+        await store.AddBatchAsync([new LogEntry { Id = "1" }, new LogEntry { Id = "2" }, new LogEntry { Id = "3" }]);
+
+        var page = await store.QueryAsync(new LogQuery());
+        page.Items.Select(x => x.Id).Should().BeEquivalentTo("2", "3");
+    }
+
     [Fact]
     public void DefaultValues_ShouldBeCorrect()
     {

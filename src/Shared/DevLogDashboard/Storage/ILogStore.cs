@@ -13,7 +13,8 @@ public interface ILogStore
     Task InitializeAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 批量异步添加日志
+    /// 批量异步添加日志，全部写入后返回，失败时抛出异常。
+    /// 后台写入器可能重试同一批次，存储应按 <see cref="LogEntry.Id"/> 去重，避免部分成功后重复写入。
     /// </summary>
     ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, CancellationToken cancellationToken = default);
 

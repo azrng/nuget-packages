@@ -259,7 +259,7 @@ function renderLogList(result) {
         const logItem = document.createElement('div');
         logItem.className = `log-item ${getLogClass(log.level)}`;
         logItem.dataset.logId = log.id;
-        logItem.onclick = () => toggleLogDetail(log.id);
+        logItem.onclick = () => toggleLogDetail(logItem);
 
         logItem.innerHTML = `
             <div class="log-header">
@@ -267,7 +267,7 @@ function renderLogList(result) {
                 <span class="log-level ${levelStr}">${levelDisplay}</span>
                 <span class="log-message">${escapeHtml(log.message)}</span>
             </div>
-            <div class="log-detail" id="detail-${log.id}" onclick="event.stopPropagation();">
+            <div class="log-detail">
                 <table class="property-table">
                     ${renderPropertyRows(log)}
                 </table>
@@ -275,6 +275,14 @@ function renderLogList(result) {
             </div>
         `;
 
+        // 从单元格读取文本，避免把日志内容拼接到可执行的事件属性里。
+        logItem.querySelector('.log-detail').addEventListener('click', event => {
+            event.stopPropagation();
+            const button = event.target.closest('[data-search-key]');
+            if (button) {
+                quickSearch(button.dataset.searchKey, button.closest('tr').querySelector('td').textContent);
+            }
+        });
         fragment.appendChild(logItem);
     });
 
@@ -309,7 +317,7 @@ function renderPropertyRows(log) {
             <tr>
                 <th>
                     <span class="prop-status ${exists ? 'exists' : 'missing'}"
-                          ${exists ? `onclick="quickSearch('${escapeJs(key)}', '${escapeJs(displayValue)}'); event.stopPropagation();"` : ''}
+                          ${exists ? `data-search-key="${escapeHtml(key)}"` : ''}
                           title="${exists ? '点击搜索相同值' : ''}">${exists ? '✓' : '✗'}</span>
                     ${escapeHtml(key)}
                 </th>
@@ -339,10 +347,7 @@ function renderPropertyRows(log) {
 }
 
 // 切换日志详情（点击展开，再次点击关闭）
-function toggleLogDetail(logId) {
-    const logItem = document.querySelector(`[data-log-id="${logId}"]`);
-    if (!logItem) return;
-
+function toggleLogDetail(logItem) {
     const isExpanded = logItem.classList.contains('show-detail');
 
     // 关闭其他展开的项（不包括当前点击的）
@@ -468,7 +473,7 @@ function renderTraceList(traces) {
             </thead>
             <tbody>
                 ${traces.map(trace => `
-                    <tr onclick="viewTraceDetail('${escapeJs(trace.requestId)}')" class="${trace.hasError ? 'trace-row-has-error' : ''}">
+                    <tr class="${trace.hasError ? 'trace-row-has-error' : ''}">
                         <td><code>${escapeHtml(trace.requestId)}</code></td>
                         <td>${trace.logCount}</td>
                         <td>${formatTimestamp(trace.firstTimestamp)}</td>
@@ -481,6 +486,9 @@ function renderTraceList(traces) {
             </tbody>
         </table>
     `;
+    listEl.querySelectorAll('tbody tr').forEach((row, index) => {
+        row.addEventListener('click', () => viewTraceDetail(traces[index].requestId));
+    });
 }
 
 // 根据状态码获取 CSS 类
@@ -622,14 +630,4 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-}
-
-function escapeJs(str) {
-    if (!str) return '';
-    return String(str)
-        .replace(/\\/g, '\\\\')
-        .replace(/'/g, "\\'")
-        .replace(/"/g, '\\"')
-        .replace(/\n/g, '\\n')
-        .replace(/\r/g, '\\r');
 }

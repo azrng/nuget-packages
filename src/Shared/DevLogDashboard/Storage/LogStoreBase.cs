@@ -13,7 +13,7 @@ public abstract class LogStoreBase : ILogStore
     public abstract Task InitializeAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 批量异步添加日志（必须实现）
+    /// 批量异步添加日志。写入失败时抛出异常，支持按 <see cref="LogEntry.Id"/> 对重试的记录去重。
     /// </summary>
     public abstract ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, CancellationToken cancellationToken = default);
 
