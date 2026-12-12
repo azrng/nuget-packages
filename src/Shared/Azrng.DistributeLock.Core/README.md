@@ -6,7 +6,7 @@
 
 - 抽象的分布式锁接口设计
 - 支持自动续期机制
-- 支持锁丢失通知（续期连续失败时通过 `LockLostToken` 通知业务）
+- 支持锁丢失通知（无法确认继续持有锁时通过 `LockLostToken` 通知业务）
 - 支持可配置的锁过期时间和获取锁超时时间
 - 基于异步 disposable 模式的安全资源释放
 - 支持多框架：.NET 6.0 / 7.0 / 8.0 / 10.0
@@ -23,14 +23,22 @@ Install-Package Azrng.DistributeLock.Core
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.Core
+dotnet add package Azrng.DistributeLock.Core --version 0.4.0
 ```
+
+## 取锁和释放
+
+- 取锁默认最多等待 5 秒。等待时间大于零时，首次请求和重试共用这段时间，超时返回 `null`。`TimeSpan.Zero` 表示只尝试一次，仍需等待这一次操作的结果。
+- 自动续期默认开启，租期至少 100 毫秒。需要更短的租期时显式传入 `autoExtend: false`，并确保业务在租期内完成。
+- 自动续期时把 `LockLostToken` 传给支持取消的业务。确认所有权丢失后立即取消令牌。暂时异常仅在已确认租期内重试，连续 3 次异常或租期耗尽时停止续期并通知业务。
+- 使用 `await using` 释放锁。一个实例只能成功获取一次，重复释放安全。底层释放失败会向调用方抛出异常。不要依赖垃圾回收释放锁。
+- 每个服务集合只注册一种锁实现，重复调用内置注册方法保留首次注册的提供者和配置。
 
 ## 核心概念
 
 ### ILockProvider
 
-[ILockProvider]() 是分布式锁的主要接口，提供了 [LockAsync]() 方法用于获取分布式锁。
+`ILockProvider` 是分布式锁的主要接口，提供了 `LockAsync` 方法用于获取分布式锁。
 
 参数说明：
 - `lockKey`: 分布式锁的唯一标识
@@ -40,17 +48,17 @@ dotnet add package Azrng.DistributeLock.Core
 
 ### ILockDataSourceProvider
 
-[ILockDataSourceProvider]() 是数据源提供程序接口，定义了分布式锁底层操作：
-- [TakeLockAsync]() 获取锁
-- [ExtendLockAsync]() 延长锁
-- [ReleaseLockAsync]() 释放锁
+`ILockDataSourceProvider` 是数据源提供程序接口，定义了分布式锁底层操作：
+- `TakeLockAsync` 获取锁
+- `ExtendLockAsync` 延长锁
+- `ReleaseLockAsync` 释放锁
 
 ### LockInstance
 
-[LockInstance]() 是锁的实例实现，实现了 `IAsyncDisposable` 接口，通过 using 语句可以自动释放锁资源。
+`LockInstance` 是锁的实例实现，实现了 `IAsyncDisposable` 接口，通过 await using 语句可以自动释放锁资源。
 
 `LockAsync` 直接返回 `LockInstance?`，可以访问以下成员：
-- `LockLostToken`: 锁丢失通知令牌。自动续期连续失败 3 次后，锁可能已被其他持有者接管，此令牌会被取消；长耗时业务应监听该令牌并及时中止，避免互斥性失效
+- `LockLostToken` 在自动续期确认丢锁或无法及时确认所有权时取消。
 - `ExtendFailureCount`: 当前连续续期失败次数
 - `IsDisposed` / `LockKey` / `ExpireTime` / `IsAutoExtendEnabled`
 
@@ -69,12 +77,12 @@ if (lockInstance != null)
 
 ```csharp
 // 获取分布式锁
-using var lockInstance = await _lockProvider.LockAsync("my_lock_key");
+await using var lockInstance = await _lockProvider.LockAsync("my_lock_key");
 
 if (lockInstance != null)
 {
     // 成功获取锁，执行临界区代码
-    // 锁会在 using 语句结束时自动释放
+    // 锁会在 await using 语句结束时自动释放
     DoCriticalWork();
 }
 else
@@ -88,7 +96,7 @@ else
 
 ```csharp
 // 获取分布式锁，设置过期时间和等待时间
-using var lockInstance = await _lockProvider.LockAsync(
+await using var lockInstance = await _lockProvider.LockAsync(
     "my_lock_key",
     expire: TimeSpan.FromSeconds(10),
     getLockTimeOut: TimeSpan.FromSeconds(3),

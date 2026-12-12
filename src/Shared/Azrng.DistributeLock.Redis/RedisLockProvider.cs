@@ -41,7 +41,7 @@ namespace Azrng.DistributeLock.Redis
             expire ??= _options.DefaultExpireTime;
             getLockTimeOut ??= TimeSpan.FromSeconds(5);
 
-            var dataSource = new RedisLockDataSourceProvider(_database, _connection);
+            var dataSource = new RedisLockDataSourceProvider(_database, _connection, _logger);
             var lockData = new LockInstance(dataSource, lockKey, lockValue, _logger,
                 autoExtend, expire.Value);
             var flag = await lockData.LockAsync(expire.Value, getLockTimeOut.Value);

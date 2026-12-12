@@ -21,9 +21,9 @@ public class LockLostAndSafetyTest
     }
 
     /// <summary>
-    /// 锁行被外部删除后，续期连续失败应触发 LockLostToken 通知
+    /// 锁行被外部删除后，首次续期失败应触发 LockLostToken 通知
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task LockLostToken_Cancelled_WhenLockRowDeletedExternally()
     {
         var lockKey = Guid.NewGuid().ToString();
@@ -41,10 +41,10 @@ public class LockLostAndSafetyTest
                 $"DELETE FROM {_options.Schema}.{_options.Table} WHERE key = @lockKey", new { lockKey });
         }
 
-        // 续期间隔约666ms，连续失败3次约2秒后应触发通知
+        // 续期间隔约666ms，第一次确认所有权丢失后应触发通知
         await Task.WhenAny(lost.Task, Task.Delay(TimeSpan.FromSeconds(10)));
         Assert.True(lost.Task.IsCompleted, "锁行被外部删除后应触发锁丢失通知");
-        Assert.True(lockInstance.ExtendFailureCount >= 3);
+        Assert.Equal(1, lockInstance.ExtendFailureCount);
 
         await lockInstance.DisposeAsync();
     }
@@ -52,7 +52,7 @@ public class LockLostAndSafetyTest
     /// <summary>
     /// 已过期的锁不允许续期：外部把 expire_time 改到过去后，续期应失败并触发锁丢失通知
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task Extend_ExpiredLock_Fails_And_NotifiesLost()
     {
         var lockKey = Guid.NewGuid().ToString();
@@ -80,7 +80,7 @@ public class LockLostAndSafetyTest
     /// <summary>
     /// 锁过期被接管后，旧实例释放不会误删新持有者的锁
     /// </summary>
-    [Fact]
+    [PostgresFact]
     public async Task ExpiredLock_TakenOver_StaleReleaseIsNoop()
     {
         var lockKey = Guid.NewGuid().ToString();

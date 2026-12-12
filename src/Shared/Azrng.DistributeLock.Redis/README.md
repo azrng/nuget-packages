@@ -23,7 +23,7 @@ Install-Package Azrng.DistributeLock.Redis
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.Redis
+dotnet add package Azrng.DistributeLock.Redis --version 0.4.0
 ```
 
 ## 基本要求
@@ -55,6 +55,14 @@ dotnet add package Azrng.DistributeLock.Redis
 > 4. 结果：客户端 B 的锁被误删！
 >
 > 使用 Lua 脚本可以确保只删除锁值匹配的锁，避免这种情况。
+
+## 取锁和释放
+
+- 取锁默认最多等待 5 秒。等待时间大于零时，首次请求和重试共用这段时间，超时返回 `null`。`TimeSpan.Zero` 表示只尝试一次，仍需等待这一次操作的结果。
+- 自动续期默认开启，租期至少 100 毫秒。需要更短的租期时显式传入 `autoExtend: false`，并确保业务在租期内完成。
+- 自动续期时把 `LockLostToken` 传给支持取消的业务。确认所有权丢失后立即取消令牌。暂时异常仅在已确认租期内重试，连续 3 次异常或租期耗尽时停止续期并通知业务。
+- 使用 `await using` 释放锁。一个实例只能成功获取一次，重复释放安全。底层释放失败会向调用方抛出异常。不要依赖垃圾回收释放锁。
+- 每个服务集合只注册一种锁实现，重复调用内置注册方法保留首次注册的提供者和配置。
 
 ## 使用方法
 
@@ -92,7 +100,7 @@ public class MyService
         if (lockInstance != null)
         {
             // 成功获取锁，执行临界区代码
-            // 锁会在 using 语句结束时自动释放
+            // 锁会在 await using 语句结束时自动释放
             await DoCriticalWorkAsync();
         }
         else
@@ -130,7 +138,7 @@ public class MyService
         if (lockInstance != null)
         {
             // 任务可能运行很长时间，锁会自动续期
-            await DoLongRunningWorkAsync();
+            await DoLongRunningWorkAsync(lockInstance.LockLostToken);
         }
     }
 }
@@ -183,15 +191,11 @@ end
 
 只有当锁的值匹配时才删除，确保不会误删其他客户端的锁。
 
-### 自动续期原理
+### 超时与续期
 
-当启用 `autoExtend: true` 时，后台任务会定期（默认为过期时间的 1/3）续期锁：
+已发往 Redis 的命令无法撤回。等待超时后若收到取锁成功的响应，后台会按原持有者的锁值尝试释放。若连接已断开或释放失败，键可能保留到租期结束。
 
-1. 续期间隔：`expireTime / 3`，最少 100 毫秒，最多 10 秒
-2. 续期失败计数：连续失败 3 次后停止续期，并取消 `LockInstance.LockLostToken` 通知业务锁可能已丢失
-3. 自动停止：锁被释放或任务完成时自动停止续期
-
-> **建议**：长耗时任务把 `LockLostToken` 传入业务逻辑，令牌被取消时及时中止，避免锁丢失后互斥性失效。
+正常续期间隔为租期的三分之一，最长 10 秒。业务应处理 `LockLostToken` 取消，避免在失去锁后继续写入。
 
 ## 适用场景
 
@@ -217,6 +221,10 @@ end
 | 可靠性 | 依赖 Redis | 依赖数据库 | 进程级别 |
 | 部署要求 | 需要 Redis | 需要数据库 | 无需额外组件 |
 | 推荐场景 | 生产环境 | 有数据库的场景 | 测试/开发 |
+
+## 集成测试
+
+运行 `Azrng.DistributeLock.Redis.Test` 前，用进程环境变量 `AZRNG_LOCK_REDIS_CONN` 指定独立测试实例的连接字符串。测试会写入和删除测试锁。未设置时跳过集成测试，注册校验仍会执行。
 
 ## 版本更新记录
 

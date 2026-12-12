@@ -1,126 +1,104 @@
-﻿using Azrng.DistributeLock.Core;
+﻿using System.Diagnostics;
+using Azrng.DistributeLock.Core;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Azrng.DistributeLock.PostgreSql;
 
 /// <summary>
-///数据库锁数据源提供程序
+/// 数据库锁数据源提供程序
 /// </summary>
-internal class DbLockDataSourceProvider : ILockDataSourceProvider
+internal class DbLockDataSourceProvider : PollingLockDataSource
 {
     private readonly string _connectionString;
     private readonly string _schema;
     private readonly string _table;
+    private readonly ILogger _logger;
+    private long _nextCleanup;
 
-    /// <summary>
-    /// 构造函数
-    /// </summary>
-    /// <param name="connectionString">数据库连接字符串</param>
-    /// <param name="schema">表分区</param>
-    /// <param name="table">表</param>
-    public DbLockDataSourceProvider(string connectionString, string schema, string table)
+    public DbLockDataSourceProvider(string connectionString, string schema, string table, ILogger logger)
+        : base(logger)
     {
-        _connectionString = connectionString;
+        // 锁的获取、续期和释放独立提交，不应受业务事务回滚或提交时间影响。
+        _connectionString = new NpgsqlConnectionStringBuilder(connectionString) { Enlist = false }.ConnectionString;
         _schema = schema;
         _table = table;
+        _logger = logger;
     }
 
-    /// <summary>
-    ///获取锁
-    ///1.删除过期锁
-    ///2.尝试插入新锁
-    /// </summary>
-    /// <param name="lockKey">锁键</param>
-    /// <param name="lockValue">值</param>
-    /// <param name="expireTime">锁过期时间</param>
-    /// <param name="getLockTimeOut">获取锁超时时间</param>
-    /// <returns></returns>
-    public async Task<bool> TakeLockAsync(string lockKey, string lockValue, TimeSpan expireTime,
-        TimeSpan getLockTimeOut)
+    protected override async Task<bool> TryTakeAsync(string key, string value, TimeSpan expire, Stopwatch lease, CancellationToken token)
     {
+        // 冲突时只有已过期的记录可以被原子接管，等待期间不占用连接。
+        var sql = $"""
+            INSERT INTO {_schema}.{_table} AS held (key, value, expire_time)
+            VALUES (@key, @value, (clock_timestamp() AT TIME ZONE 'utc') + make_interval(secs => @seconds))
+            ON CONFLICT (key) DO UPDATE SET
+                value = EXCLUDED.value,
+                expire_time = (clock_timestamp() AT TIME ZONE 'utc') + make_interval(secs => @seconds)
+            WHERE held.expire_time <= (clock_timestamp() AT TIME ZONE 'utc');
+            """;
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await connection.OpenAsync(token).ConfigureAwait(false);
+        // 零等待仍需执行一次 SQL，不能因未提交的冲突行而等待整个命令超时。
+        sql = (token.CanBeCanceled ? "SET LOCAL lock_timeout = '10ms'; " : "SET LOCAL lock_timeout = '1ms'; ") + sql;
 
-        var flag = false;
-        using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-        var cancellationToken = tokenSource.Token;
-
-        // 过期判断统一使用数据库时钟，避免多客户端时钟偏移导致误删活锁或过期锁清不掉
-        var insertSql =
-            $"INSERT INTO {_schema}.{_table}(key, value, expire_time) VALUES (@lockKey, @lockValue, (now() AT TIME ZONE 'utc') + make_interval(secs => @expireSeconds)) ON CONFLICT (key) DO NOTHING;";
-        var deleteExpiredSql = $"DELETE FROM {_schema}.{_table} WHERE key = @lockKey AND expire_time < (now() AT TIME ZONE 'utc');";
-
-        while (true)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var num = await connection.ExecuteAsync(
-                insertSql,
-                new
-                {
-                    lockKey,
-                    lockValue,
-                    expireSeconds = expireTime.TotalSeconds
-                }).ConfigureAwait(false);
-
-            if (num == 0)
-            {
-                await connection.ExecuteAsync(
-                    deleteExpiredSql,
-                    new { lockKey }).ConfigureAwait(false);
-                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
-
-            flag = true;
-            break;
+            var command = new CommandDefinition(sql, new { key, value, seconds = expire.TotalSeconds },
+                cancellationToken: token);
+            // 打开连接消耗等待预算，但此时锁尚未写入，不消耗租期。
+            lease.Restart();
+            return await connection.ExecuteAsync(command).ConfigureAwait(false) == 1;
         }
-
-        return flag;
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            return false;
+        }
     }
 
-
-    /// <summary>
-    ///释放锁
-    /// </summary>
-    /// <param name="lockKey">锁键</param>
-    /// <param name="lockValue">值</param>
-    /// <returns></returns>
-    public async Task ReleaseLockAsync(string lockKey, string lockValue)
+    public override async Task ReleaseLockAsync(string lockKey, string lockValue)
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync().ConfigureAwait(false);
+        var sql = $"DELETE FROM {_schema}.{_table} WHERE key = @lockKey AND value = @lockValue;";
+        await connection.ExecuteAsync(sql, new { lockKey, lockValue }).ConfigureAwait(false);
 
-        // 使用参数化查询防止SQL注入
-        var deleteSql = $"DELETE FROM {_schema}.{_table} WHERE key = @lockKey AND value = @lockValue;";
-        await connection.ExecuteAsync(deleteSql, new { lockKey, lockValue }).ConfigureAwait(false);
+        // 限频、分批回收不再使用的过期键，不阻塞正在续期或被接管的行。
+        var now = Environment.TickCount64;
+        var next = Volatile.Read(ref _nextCleanup);
+        if (now < next || Interlocked.CompareExchange(ref _nextCleanup, now + 300_000, next) != next)
+            return;
+
+        var cleanup = $"""
+            DELETE FROM {_schema}.{_table} WHERE ctid IN (
+                SELECT ctid FROM {_schema}.{_table}
+                WHERE expire_time <= (statement_timestamp() AT TIME ZONE 'utc')
+                LIMIT 100 FOR UPDATE SKIP LOCKED
+            );
+            """;
+        try
+        {
+            await connection.ExecuteAsync(cleanup, commandTimeout: 1).ConfigureAwait(false);
+        }
+        catch (NpgsqlException ex)
+        {
+            // 当前锁已经释放，维护操作失败不改变释放结果。
+            _logger.LogWarning(ex, "清理过期锁记录失败，稍后再试");
+        }
     }
 
-    /// <summary>
-    /// 延长锁的过期时间
-    /// </summary>
-    /// <param name="lockKey">锁键</param>
-    /// <param name="lockValue">值</param>
-    /// <param name="extendTime">延长时间</param>
-    /// <returns>延长成功返回true，否则返回false</returns>
-    public async Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
+    public override async Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync().ConfigureAwait(false);
-
-        // 续期同样基于数据库时钟，且只对未过期的自持锁生效
-        var updateSql =
-            $"UPDATE {_schema}.{_table} SET expire_time = (now() AT TIME ZONE 'utc') + make_interval(secs => @extendSeconds) WHERE key = @lockKey AND value = @lockValue AND expire_time >= (now() AT TIME ZONE 'utc');";
-        var affectedRows = await connection.ExecuteAsync(
-            updateSql,
-            new
-            {
-                lockKey,
-                lockValue,
-                extendSeconds = extendTime.TotalSeconds
-            }).ConfigureAwait(false);
-
-        return affectedRows > 0;
+        var sql = $"""
+            UPDATE {_schema}.{_table}
+            SET expire_time = (clock_timestamp() AT TIME ZONE 'utc') + make_interval(secs => @seconds)
+            WHERE key = @lockKey AND value = @lockValue AND expire_time > (clock_timestamp() AT TIME ZONE 'utc');
+            """;
+        return await connection.ExecuteAsync(sql, new { lockKey, lockValue, seconds = extendTime.TotalSeconds })
+            .ConfigureAwait(false) == 1;
     }
 
     /// <summary>

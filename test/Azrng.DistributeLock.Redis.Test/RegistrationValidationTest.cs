@@ -1,4 +1,7 @@
+using Azrng.DistributeLock.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
 
 namespace Azrng.DistributeLock.Redis.Test;
 
@@ -7,6 +10,18 @@ namespace Azrng.DistributeLock.Redis.Test;
 /// </summary>
 public class RegistrationValidationTest
 {
+    [Fact]
+    public void RepeatedRegistrationKeepsFirstSettings()
+    {
+        var services = new ServiceCollection();
+        services.AddRedisLockProvider("localhost", TimeSpan.FromSeconds(2));
+        services.AddRedisLockProvider("localhost", TimeSpan.FromSeconds(8));
+        Assert.Single(services.Where(x => x.ServiceType == typeof(ILockProvider)));
+        Assert.Single(services.Where(x => x.ServiceType == typeof(ConnectionMultiplexer)));
+        using var container = services.BuildServiceProvider();
+        Assert.Equal(TimeSpan.FromSeconds(2), container.GetRequiredService<IOptions<RedisLockOptions>>().Value.DefaultExpireTime);
+    }
+
     /// <summary>
     /// 空连接字符串注册时直接抛出异常
     /// </summary>

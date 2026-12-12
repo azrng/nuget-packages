@@ -18,7 +18,7 @@ public class DbLockProvider : ILockProvider
         _options = options.Value;
         _logger = logger;
         _dbLockDataSourceProvider =
-            new DbLockDataSourceProvider(_options.ConnectionString, _options.Schema, _options.Table);
+            new DbLockDataSourceProvider(_options.ConnectionString, _options.Schema, _options.Table, logger);
 
         try
         {
@@ -39,7 +39,7 @@ public class DbLockProvider : ILockProvider
         expire ??= _options.DefaultExpireTime;
         getLockTimeOut ??= TimeSpan.FromSeconds(5);
 
-        var lockData = new LockInstance(_dbLockDataSourceProvider, lockKey, lockValue, _logger, autoExtend,expire.Value);
+        var lockData = new LockInstance(_dbLockDataSourceProvider, lockKey, lockValue, _logger, autoExtend, expire.Value);
 
         var flag = await lockData.LockAsync(expire.Value, getLockTimeOut.Value);
         return flag ? lockData : null;

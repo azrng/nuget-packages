@@ -1,5 +1,7 @@
 using Azrng.DistributeLock.PostgreSql;
+using Azrng.DistributeLock.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Azrng.DistributeLock.Pgsql.Test;
 
@@ -8,6 +10,17 @@ namespace Azrng.DistributeLock.Pgsql.Test;
 /// </summary>
 public class RegistrationValidationTest
 {
+    [Fact]
+    public void RepeatedRegistrationKeepsFirstSettings()
+    {
+        var services = new ServiceCollection();
+        services.AddDbLockProvider("Host=localhost", table: "first");
+        services.AddDbLockProvider("Host=localhost", table: "second");
+        Assert.Single(services.Where(x => x.ServiceType == typeof(ILockProvider)));
+        using var container = services.BuildServiceProvider();
+        Assert.Equal("first", container.GetRequiredService<IOptions<DbLockOptions>>().Value.Table);
+    }
+
     /// <summary>
     /// 空连接字符串注册时直接抛出异常
     /// </summary>

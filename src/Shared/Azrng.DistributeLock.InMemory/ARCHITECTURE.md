@@ -17,7 +17,7 @@
 
 ## 项目概述
 
-`Azrng.DistributeLock.InMemory` 是一个基于内存的分布式锁实现，作为 `Azrng.DistributeLock.Core` 的具体实现之一。它使用 `ConcurrentDictionary` 来管理锁状态，适用于单机多线程或多进程共享内存的场景。
+`Azrng.DistributeLock.InMemory` 是一个基于内存的分布式锁实现，作为 `Azrng.DistributeLock.Core` 的具体实现之一。它使用 `ConcurrentDictionary` 来管理锁状态，仅协调共享同一提供者实例的调用。
 
 ### 特点
 
@@ -67,9 +67,9 @@
                        │
                        ↓
 ┌─────────────────────────────────────────────────────────┐
-│              ConcurrentDictionary<string, string>         │
+│              ConcurrentDictionary<string, LockEntry>         │
 │                   (存储层)                                │
-│         锁键 (lockKey) → 锁值 (lockValue)                │
+│         锁键 → 锁值与 UTC 过期时间                │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -85,377 +85,52 @@
 
 3. **单例模式 (Singleton Pattern)**
    - `InMemoryLockProvider` 注册为 Singleton 服务
-   - 所有请求共享同一个 `ConcurrentDictionary` 实例
+   - 同一容器中的请求共享同一个 `ConcurrentDictionary` 实例
 
 ---
 
 ## 核心组件
 
-### 1. InMemoryLockProvider (业务逻辑层)
+### InMemoryLockProvider
 
-**职责**：
-- 实现 `ILockProvider` 接口
-- 生成唯一的锁值（GUID）
-- 协调 `LockInstance` 和数据源提供者
-
-**关键代码**：
-```csharp
-public class InMemoryLockProvider : ILockProvider
-{
-    private readonly ILogger<InMemoryLockProvider> _logger;
-    private readonly InMemoryLockDataSourceProvider _inMemoryLockDataSourceProvider;
-
-    public InMemoryLockProvider(ILogger<InMemoryLockProvider> logger)
-    {
-        _logger = logger;
-        _inMemoryLockDataSourceProvider = new InMemoryLockDataSourceProvider();
-    }
-
-    public async Task<IAsyncDisposable?> LockAsync(string lockKey, TimeSpan? expire,
-        TimeSpan? getLockTimeOut, bool autoExtend)
-    {
-        // 1. 生成唯一锁值
-        var lockValue = Guid.NewGuid().ToString();
-
-        // 2. 设置默认值
-        expire ??= TimeSpan.FromSeconds(30);
-        getLockTimeOut ??= TimeSpan.FromSeconds(5);
-
-        // 3. 创建锁实例
-        var lockData = new LockInstance(_inMemoryLockDataSourceProvider,
-            lockKey, lockValue, _logger, autoExtend, expire.Value);
-
-        // 4. 尝试获取锁
-        var flag = await lockData.LockAsync(expire.Value, getLockTimeOut.Value);
-
-        return flag ? lockData : null;
-    }
-}
-```
-
-### 2. InMemoryLockDataSourceProvider (数据访问层)
-
-**职责**：
-- 实现 `ILockDataSourceProvider` 接口
-- 管理 `ConcurrentDictionary` 存储
-- 提供原子性的锁操作
-
-**关键代码**：
-```csharp
-internal class InMemoryLockDataSourceProvider : ILockDataSourceProvider
-{
-    // 使用 ConcurrentDictionary 保证线程安全
-    private readonly ConcurrentDictionary<string, string> _lockCounts =
-        new ConcurrentDictionary<string, string>();
-
-    // 尝试获取锁
-    public async Task<bool> TakeLockAsync(string lockKey, string lockValue,
-        TimeSpan expireTime, TimeSpan getLockTimeOut)
-    {
-        // 1. 首次尝试获取锁
-        var flag = _lockCounts.TryAdd(lockKey, lockValue);
-        if (flag)
-            return true;
-
-        // 2. 使用 CancellationToken 处理超时
-        using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-        var cancellationToken = tokenSource.Token;
-
-        // 3. 循环重试
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            // 尝试添加锁（原子操作）
-            flag = _lockCounts.TryAdd(lockKey, lockValue);
-            if (flag)
-                break;
-
-            // 等待后重试
-            await Task.Delay(10, cancellationToken);
-        }
-
-        return flag;
-    }
-
-    // 释放锁
-    public Task ReleaseLockAsync(string lockKey, string lockValue)
-    {
-        _lockCounts.TryRemove(lockKey, out var _);
-        return Task.CompletedTask;
-    }
-
-    // 续期锁（内存实现中总是返回 true）
-    public Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
-    {
-        // 内存锁不会过期，所以续期总是成功
-        return Task.FromResult(true);
-    }
-}
-```
-
-### 3. LockInstance (Core 层)
-
-**职责**：
-- 管理单个锁的生命周期
-- 实现自动续期机制
-- 实现 `IAsyncDisposable` 接口
-
-**关键功能**：
-- 获取锁（调用 `TakeLockAsync`）
-- 启动自动续期任务（如果启用）
-- 释放锁（调用 `ReleaseLockAsync`）
-- 停止自动续期任务
-- 记录续期失败次数
-
----
+每次请求生成唯一锁值并创建一个 `LockInstance`。提供者持有一个 `InMemoryLockDataSourceProvider`，其字典属于该实例。`AddInMemory()` 在同一容器内重复注册会保留第一个提供者。
 
 ## 实现原理
 
-### 加锁原理
+1. 用 `TryAdd` 写入锁值和 UTC 过期时间。已有条目过期时，`TryUpdate` 仅在原条目未改变时接管。
+2. 竞争失败由 Core 的 `PollingLockDataSource` 每隔 10 毫秒重试。等待时间为零时只尝试一次。
+3. 续期先核对锁值与有效期，再用 `TryUpdate` 更新过期时间。释放时按完整键值对执行 `TryRemove`，避免删除另一持有者的条目。
 
-#### 1. 原子性保证
+自动续期要求租期至少 100 毫秒。正常间隔为租期的三分之一，最长 10 秒。`LockInstance` 记录最近一次成功操作开始的单调计时，以保证操作耗时计入租期。
 
-使用 `ConcurrentDictionary.TryAdd()` 方法保证加锁的原子性：
-
-```csharp
-// TryAdd 是原子操作：
-// - 如果 lockKey 不存在，添加键值对并返回 true
-// - 如果 lockKey 已存在，不做任何操作并返回 false
-var flag = _lockCounts.TryAdd(lockKey, lockValue);
-```
-
-#### 2. 自旋重试机制
-
-当首次尝试失败时，进入重试循环：
-
-```csharp
-while (true)
-{
-    // 检查超时
-    cancellationToken.ThrowIfCancellationRequested();
-
-    // 再次尝试获取锁
-    flag = _lockCounts.TryAdd(lockKey, lockValue);
-    if (flag)
-        break;
-
-    // 短暂等待后重试（避免 CPU 空转）
-    await Task.Delay(10, cancellationToken);
-}
-```
-
-#### 3. 超时处理
-
-使用 `CancellationTokenSource` 处理超时：
-
-```csharp
-using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-var cancellationToken = tokenSource.Token;
-
-// 超时时自动抛出 OperationCanceledException
-await Task.Delay(10, cancellationToken);
-```
-
-### 解锁原理
-
-使用 `ConcurrentDictionary.TryRemove()` 方法安全移除锁：
-
-```csharp
-// TryRemove 是原子操作：
-// - 如果 lockKey 存在，移除并返回 true
-// - 如果 lockKey 不存在，返回 false
-_lockCounts.TryRemove(lockKey, out var _);
-```
-
-**注意**：当前实现不验证 `lockValue`，这是与 Redis/PostgreSQL 实现的一个差异。
-
-### 续期原理
-
-内存锁实现中，`ExtendLockAsync` 总是返回 `true`：
-
-```csharp
-public Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
-{
-    // 内存锁存储在进程内存中，不会自动过期
-    // 因此续期操作总是成功
-    return Task.FromResult(true);
-}
-```
-
-**原因**：
-- `ConcurrentDictionary` 中的条目不会自动过期
-- 锁的生命周期由 `LockInstance` 管理
-- 只有显式调用 `DisposeAsync()` 才会释放锁
-
----
+- 明确失去所有权时立即取消 `LockLostToken`。续期抛出临时异常时只在剩余租期内重试，连续 3 次异常或租期内未确认成功即通知业务。
+- 业务需要主动响应 `LockLostToken`。自动续期不能阻止进程暂停后旧任务继续写入。
+- 等待续期时只弱引用锁实例。使用 `await using` 确定释放时机，释放时先停止续期，再按锁值解锁。底层释放异常会传递给调用方。
 
 ## 时序图
 
-### 获取锁的完整流程
-
+```mermaid
+sequenceDiagram
+    participant A as 持有者 A
+    participant L as 共享的提供者
+    participant B as 持有者 B
+    A->>L: 获取 K，关闭续期
+    L-->>A: 返回锁实例
+    B->>L: 零等待尝试获取 K
+    L-->>B: 未过期，返回 null
+    B->>L: 过期后再次获取 K
+    L-->>B: 原子替换，返回新实例
+    A->>L: 释放旧锁
+    L-->>A: 锁值不一致，保留新锁
 ```
-应用层        InMemoryLockProvider      LockInstance         InMemoryLockDataSourceProvider    ConcurrentDictionary
- │                    │                     │                        │                              │
- │ LockAsync()        │                     │                        │                              │
- ├───────────────────>│                     │                        │                              │
- │                    │ 生成 GUID 锁值      │                        │                              │
- │                    │ 创建 LockInstance   │                        │                              │
- │                    ├────────────────────>│                        │                              │
- │                    │                     │ LockAsync()            │                              │
- │                    │                     ├───────────────────────>│                              │
- │                    │                     │                        │ TryAdd(lockKey, lockValue)   │
- │                    │                     │                        ├─────────────────────────────>│
- │                    │                     │                        │                              │ [检查键是否存在]
- │                    │                     │                        │                              │ [不存在: 添加并返回 true]
- │                    │                     │                        │<─────────────────────────────┤ (true)
- │                    │                     │<───────────────────────┤                              │
- │                    │                     │                        │                              │
- │                    │                     │ [启用自动续期?]         │                              │
- │                    │                     │ Yes: 启动后台任务      │                              │
- │                    │<────────────────────┤                        │                              │
- │<───────────────────┤                     │                        │                              │
- │                    │                     │                        │                              │
- │ [返回 LockInstance]│                     │                        │                              │
- │<───────────────────┤                     │                        │                              │
-```
-
-### 释放锁的完整流程
-
-```
-应用层        LockInstance           InMemoryLockDataSourceProvider    ConcurrentDictionary
- │                  │                         │                              │
- │ DisposeAsync()   │                         │                              │
- ├─────────────────>│                         │                              │
- │                  │ 停止自动续期任务         │                              │
- │                  │ 等待任务完成            │                              │
- │                  │                         │                              │
- │                  │ ReleaseLockAsync()      │                              │
- │                  ├────────────────────────>│                              │
- │                  │                         │ TryRemove(lockKey)          │
- │                  │                         ├─────────────────────────────>│
- │                  │                         │                              │ [移除键值对]
- │                  │                         │<─────────────────────────────┤
- │                  │<────────────────────────┤                              │
- │<─────────────────┤                         │                              │
- │                  │                         │                              │
-```
-
----
 
 ## 并发控制
 
-### 线程安全保证
-
-`ConcurrentDictionary` 提供以下线程安全保证：
-
-1. **TryAdd()**
-   - 原子操作：检查键是否存在 + 添加键值对
-   - 多线程同时调用时，只有一个会成功
-
-2. **TryRemove()**
-   - 原子操作：检查键是否存在 + 移除键值对
-   - 多线程同时调用时，只有一个会成功
-
-3. **内部细粒度锁**
-   - `ConcurrentDictionary` 使用分段锁机制
-   - 不同的键可以并发操作
-   - 同一个键的操作被序列化
-
-### 并发场景分析
-
-#### 场景 1：多线程同时获取同一个锁
-
-```
-线程1                    线程2                    ConcurrentDictionary
- │                       │                              │
- │ TryAdd("key", "v1")   │                              │
- ├──────────────────────┼─────────────────────────────>│
- │                       │                              │ [成功添加，返回 true]
- │<──────────────────────┼─────────────────────────────┤
- │ (获取锁成功)          │                              │
- │                       │ TryAdd("key", "v2")         │
- │                       ├─────────────────────────────>│
- │                       │                              │ [键已存在，返回 false]
- │                       │<─────────────────────────────┤
- │                       │ (获取锁失败)                 │
- │                       │                              │
- │                       │ [进入重试循环]               │
- │                       │ TryAdd("key", "v2")         │
- │                       ├─────────────────────────────>│
- │                       │                              │ [键仍存在]
- │                       │<─────────────────────────────┤
- │                       │ ... (继续重试)               │
- │                       │                              │
- │ TryRemove("key")      │                              │
- ├──────────────────────┼─────────────────────────────>│
- │                       │                              │ [移除成功]
- │<──────────────────────┼─────────────────────────────┤
- │ (锁释放)             │                              │
- │                       │ TryAdd("key", "v2")         │
- │                       ├─────────────────────────────>│
- │                       │                              │ [成功添加，返回 true]
- │                       │<─────────────────────────────┤
- │                       │ (获取锁成功)                 │
-```
-
-#### 场景 2：多线程同时获取不同的锁
-
-```
-线程1                    线程2                    ConcurrentDictionary
- │                       │                              │
- │ TryAdd("key1", "v1")  │ TryAdd("key2", "v2")         │
- ├──────────────────────┼─────────────────────────────>│
- │                       ├─────────────────────────────>│
- │<──────────────────────┼─────────────────────────────┤
- │                       │<─────────────────────────────┤
- │ (同时成功)            │ (同时成功)                   │
-```
-
-**优势**：不同键的操作可以并发执行，互不影响。
-
----
+两个请求同时读到过期条目时，只有第一个替换成功的请求能够持有锁。后续比较以包含过期时间的完整条目为准，不能覆盖已经完成的续期。
 
 ## 线程安全
 
-### 1. ConcurrentDictionary 的线程安全
-
-`ConcurrentDictionary` 是 .NET 提供的线程安全字典，特点：
-
-- **细粒度锁**：使用分段锁，而非全局锁
-- **无锁读取**：读取操作通常不需要加锁
-- **原子操作**：`TryAdd`、`TryRemove`、`TryUpdate` 等方法都是原子的
-
-### 2. 异步操作的线程安全
-
-- `Task.Delay()` 使用 `CancellationToken` 确保可取消
-- `LockInstance` 使用 `volatile bool _isDisposed` 标记释放状态
-- 自动续期任务使用 `CancellationTokenSource` 控制生命周期
-
-### 3. 潜在的竞态条件
-
-#### 问题：解锁时不验证 lockValue
-
-当前实现：
-```csharp
-public Task ReleaseLockAsync(string lockKey, string lockValue)
-{
-    _lockCounts.TryRemove(lockKey, out var _);
-    return Task.CompletedTask;
-}
-```
-
-**潜在风险**：
-- 如果一个线程持有锁 A，但另一个线程误调用了 `ReleaseLockAsync("A")`
-- 持有锁的线程会失去锁保护
-
-**建议**：
-虽然当前实现不验证 `lockValue`，但在使用时应确保：
-- 只在 `using` 块结束时自动释放
-- 不要在多个线程间传递 `LockInstance`
-- 避免手动调用 `DisposeAsync()`
-
----
+字典的原子比较保护不同持有者之间的互斥。实例内部将取锁与释放串行化，释放后的实例无法再次获取。不同容器或不同进程有各自的字典，需要跨实例协调时使用 PostgreSQL 或 Redis。
 
 ## 适用场景
 
@@ -496,16 +171,16 @@ public Task ReleaseLockAsync(string lockKey, string lockValue)
 
 ### 1. 进程隔离
 
-**限制**：锁只在当前进程内有效
+锁只在同一提供者实例内有效。
 
 **示例**：
 ```csharp
 // 进程 A
-using var lock1 = await lockProvider.LockAsync("my_lock");
+await using var handle1 = await lockProvider.LockAsync("my_lock");
 // 进程 A 持有锁
 
 // 进程 B (同时运行)
-using var lock2 = await lockProvider.LockAsync("my_lock");
+await using var handle2 = await lockProvider.LockAsync("my_lock");
 // 进程 B 也能获取锁（与进程 A 的锁无关！）
 ```
 
@@ -556,8 +231,8 @@ using var lock2 = await lockProvider.LockAsync("my_lock");
 | **部署要求** | 无需额外组件 | 需要 Redis | 需要数据库 |
 | **网络依赖** | 无 | 有 | 有 |
 | **进程隔离** | ❌ | ✅ | ✅ |
-| **锁值验证** | ❌ | ✅ | ✅ |
-| **自动过期** | ❌ | ✅ | ✅ |
+| **锁值验证** | ✅ | ✅ | ✅ |
+| **自动过期** | ✅ | ✅ | ✅ |
 | **故障恢复** | ❌ | ✅（Sentinel/Cluster） | ✅（数据库HA） |
 | **推荐场景** | 测试/开发/单机 | 生产环境 | 有数据库的场景 |
 
@@ -624,7 +299,7 @@ using var lock2 = await lockProvider.LockAsync("my_lock");
 **主要限制**：
 - ❌ 无法跨进程同步
 - ❌ 应用重启丢失锁
-- ❌ 不支持锁值验证
+- ❌ 不同服务容器无法共享锁
 
 **推荐用途**：
 - 开发和测试环境

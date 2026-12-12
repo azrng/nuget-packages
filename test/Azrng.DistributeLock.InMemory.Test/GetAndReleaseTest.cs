@@ -1,48 +1,38 @@
 ﻿using Azrng.DistributeLock.Core;
-using Xunit.Abstractions;
 
 namespace Azrng.DistributeLock.InMemory.Test;
 
 public class GetAndReleaseTest
 {
     private readonly ILockProvider _lockProvider;
-    private readonly ITestOutputHelper _testOutputHelper;
 
-    public GetAndReleaseTest(ILockProvider lockProvider, ITestOutputHelper testOutputHelper)
-    {
-        _lockProvider = lockProvider;
-        _testOutputHelper = testOutputHelper;
-    }
+    public GetAndReleaseTest(ILockProvider lockProvider) => _lockProvider = lockProvider;
 
     [Fact]
     public async Task TestLock()
     {
-        var lockKey = "testLock";
-        await using var flag = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(5));
-        if (flag is not null)
-        {
-            _testOutputHelper.WriteLine("Lock acquired.");
+        var key = Guid.NewGuid().ToString();
+        var owner = await _lockProvider.LockAsync(key);
+        Assert.NotNull(owner);
+        await owner.DisposeAsync();
 
-            // 模拟持有锁的业务逻辑
-            await Task.Delay(3000); // 模拟业务逻辑执行时间
-        }
-        else
-        {
-            _testOutputHelper.WriteLine("Failed to acquire lock.");
-        }
+        await using var next = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.Zero);
+        Assert.NotNull(next);
     }
 
     [Theory]
     [InlineData(10)]
     public async Task TestConcurrentAccessAsync(int numberOfThreads)
     {
-        var lockKey = "testLock";
-        var tasks = new Task[numberOfThreads];
-        for (var i = 0; i < numberOfThreads; i++)
-        {
-            tasks[i] = Task.Run(() => TestLock());
-        }
+        var key = Guid.NewGuid().ToString();
+        var owner = await _lockProvider.LockAsync(key);
+        Assert.NotNull(owner);
+        var releases = Enumerable.Range(0, numberOfThreads)
+            .Select(_ => Task.Run(async () => await owner.DisposeAsync()));
+        await Task.WhenAll(releases);
 
-        await Task.WhenAll(tasks);
+        Assert.True(owner.IsDisposed);
+        await using var next = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.Zero);
+        Assert.NotNull(next);
     }
 }

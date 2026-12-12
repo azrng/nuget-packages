@@ -10,10 +10,9 @@ namespace Azrng.DistributeLock.Redis.Test
 
         public void ConfigureServices(IServiceCollection services)
         {
-            // 优先读环境变量，避免真实连接信息硬编码进仓库
-            var conn = Environment.GetEnvironmentVariable("AZRNG_LOCK_REDIS_CONN")
-                       ?? "localhost:6379,abortConnect=false";
-            services.AddRedisLockProvider(conn);
+            var conn = Environment.GetEnvironmentVariable("AZRNG_LOCK_REDIS_CONN");
+            if (!string.IsNullOrWhiteSpace(conn))
+                services.AddRedisLockProvider(conn);
             services.AddLogging(x => x.AddXunitOutput());
         }
     }

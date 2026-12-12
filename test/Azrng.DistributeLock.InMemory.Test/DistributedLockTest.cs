@@ -24,185 +24,69 @@ public class DistributedLockTest
     public async Task GetLock_ReturnOk()
     {
         _logger.LogInformation("开始获取锁");
-        await using var lockObject = await _lockProvider.LockAsync("GetLock", TimeSpan.FromSeconds(5));
-        if (lockObject is null)
-        {
-            _testOutputHelper.WriteLine("获取锁失败");
-            Assert.True(false);
-        }
-
-        var result = await SumAsync();
-        Assert.True(result == 1);
+        await using var lockObject = await _lockProvider.LockAsync(Guid.NewGuid().ToString(), TimeSpan.FromSeconds(5));
+        Assert.NotNull(lockObject);
+        Assert.Equal(1, await SumAsync());
     }
 
-    /// <summary>
-    /// 多实例情况下一个获取到锁 另一个获取锁失败，然后任务取消
-    /// </summary>
     [Fact]
     public async Task MulitCase_GetLockFail_ReturnOk()
     {
-        var lockKey = Guid.NewGuid().ToString();
-
-        var task1 = Task.Run(async () =>
-        {
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(30));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            _logger.LogInformation("任务1被执行");
-        });
-
-        var task2 = Task.Run(async () =>
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1)); // 确保task1先执行
-
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(3));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            _logger.LogInformation("任务2被执行");
-        });
-
-        try
-        {
-            _testOutputHelper.WriteLine("任务执行.");
-            await Task.WhenAny(task1, task2);
-        }
-        catch (OperationCanceledException ex)
-        {
-            _testOutputHelper.WriteLine("111 A task was cancelled.");
-            Assert.NotNull(ex);
-        }
-        catch (Exception ex)
-        {
-            _testOutputHelper.WriteLine($"222 An error occurred: {ex.Message}");
-            Assert.Null(ex);
-        }
+        var key = Guid.NewGuid().ToString();
+        await using var owner = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.Zero);
+        Assert.NotNull(owner);
+        await using var immediate = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.Zero);
+        Assert.Null(immediate);
+        await using var waiter = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.FromMilliseconds(150));
+        Assert.Null(waiter);
     }
 
-    /// <summary>
-    /// 多实例情况下一个获取到锁 另一个获取等待后获取锁成功
-    /// </summary>
     [Fact]
     public async Task MulitCase_GetLock_DelaySuccess_ReturnOk()
     {
-        var lockKey = Guid.NewGuid().ToString();
-
-        var task1 = Task.Run(async () =>
-        {
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(30));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            _logger.LogInformation("任务1被执行");
-        });
-
-        var task2 = Task.Run(async () =>
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1)); // 确保task1先执行
-
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(8));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            _logger.LogInformation("任务2被执行");
-        });
-
-        try
-        {
-            _testOutputHelper.WriteLine("任务执行.");
-            await Task.WhenAll(task1, task2);
-            _testOutputHelper.WriteLine("任务执行结束.");
-        }
-        catch (OperationCanceledException ex)
-        {
-            _testOutputHelper.WriteLine("A task was cancelled.");
-            Assert.NotNull(ex);
-        }
-        catch (Exception ex)
-        {
-            _testOutputHelper.WriteLine($"An error occurred: {ex.Message}");
-            Assert.Null(ex);
-        }
+        var key = Guid.NewGuid().ToString();
+        await using var owner = await _lockProvider.LockAsync(key);
+        Assert.NotNull(owner);
+        var pending = _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.FromSeconds(2));
+        await Task.Delay(100);
+        Assert.False(pending.IsCompleted);
+        await owner.DisposeAsync();
+        await using var next = await pending;
+        Assert.NotNull(next);
     }
 
-    /// <summary>
-    /// 多实例情况 锁自动续期
-    /// </summary>
     [Fact]
     public async Task MulitCase_Lock_AutoExtend_ReturnOk()
     {
-        var lockKey = Guid.NewGuid().ToString();
-
-        var task1 = Task.Run(async () =>
-        {
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(3));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(8));
-            _logger.LogInformation("任务1被执行");
-        });
-
-        var task2 = Task.Run(async () =>
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1)); // 确保task1先执行
-
-            await using var result = await _lockProvider.LockAsync(lockKey, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
-
-            // 模拟任务执行
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            _logger.LogInformation("任务2被执行");
-        });
-
-        try
-        {
-            _testOutputHelper.WriteLine("任务执行.");
-            await Task.WhenAll(task1, task2);
-            _testOutputHelper.WriteLine("任务执行结束.");
-        }
-        catch (OperationCanceledException ex)
-        {
-            _testOutputHelper.WriteLine("A task was cancelled.");
-            Assert.NotNull(ex);
-        }
-        catch (Exception ex)
-        {
-            _testOutputHelper.WriteLine($"An error occurred: {ex.Message}");
-            Assert.Null(ex);
-        }
+        var key = Guid.NewGuid().ToString();
+        await using var owner = await _lockProvider.LockAsync(key, TimeSpan.FromMilliseconds(600));
+        Assert.NotNull(owner);
+        await Task.Delay(1200);
+        await using var waiter = await _lockProvider.LockAsync(key, getLockTimeOut: TimeSpan.FromMilliseconds(150));
+        Assert.Null(waiter);
+        Assert.False(owner.LockLostToken.IsCancellationRequested);
     }
 
     /// <summary>
-    /// 顺序输出
+    /// 同一时刻只有一个调用方能进入临界区
     /// </summary>
     [Fact]
     public async Task OrderOutput_ReturnOk()
     {
-        var taskList = new List<Task>();
-        var i = 0;
-        for (var j = 0; j < 4; j++)
+        var key = Guid.NewGuid().ToString();
+        var active = 0;
+        var completed = 0;
+        var tasks = Enumerable.Range(0, 8).Select(async _ =>
         {
-            var currTask = Task.Run(async () =>
-            {
-                await using var lockObject = await _lockProvider.LockAsync("orderOutput", TimeSpan.FromSeconds(10));
-                if (lockObject is null)
-                {
-                    _testOutputHelper.WriteLine($"线程:{Task.CurrentId} 拿不到锁");
-                    return;
-                }
-
-                _testOutputHelper.WriteLine($"线程:{Task.CurrentId} 拿到了锁");
-                i++;
-
-                //模拟处理业务
-                await Task.Delay(TimeSpan.FromSeconds(new Random().Next(1, 4)));
-                _testOutputHelper.WriteLine($"线程:{Task.CurrentId} 输出i:{i.ToString()}");
-            });
-            taskList.Add(currTask);
-        }
-
-        await Task.WhenAll(taskList);
-        _testOutputHelper.WriteLine("over");
+            await using var owner = await _lockProvider.LockAsync(key);
+            Assert.NotNull(owner);
+            Assert.Equal(1, Interlocked.Increment(ref active));
+            await Task.Delay(20);
+            Interlocked.Increment(ref completed);
+            Interlocked.Decrement(ref active);
+        });
+        await Task.WhenAll(tasks);
+        Assert.Equal(8, completed);
     }
 
     /// <summary>
@@ -211,6 +95,7 @@ public class DistributedLockTest
     [Fact]
     public async Task BuyShop_ReturnOk()
     {
+        var key = Guid.NewGuid().ToString();
         var stock = 2; //商品库存
         var taskCount = 5; //线程数量
 
@@ -219,7 +104,7 @@ public class DistributedLockTest
         {
             var curr = Task.Run(async () =>
             {
-                await using var lockObject = await _lockProvider.LockAsync("BuyShop");
+                await using var lockObject = await _lockProvider.LockAsync(key);
                 if (lockObject is null)
                 {
                     _testOutputHelper.WriteLine($"线程:{Task.CurrentId} 拿不到锁,暂停消费");
@@ -236,7 +121,7 @@ public class DistributedLockTest
                 stock--;
 
                 //模拟处理业务
-                await Task.Delay(TimeSpan.FromSeconds(new Random().Next(1, 3)));
+                await Task.Delay(50);
 
                 _testOutputHelper.WriteLine($"线程:{Task.CurrentId} 消费完毕!剩余 {stock} 个");
             });
@@ -246,7 +131,7 @@ public class DistributedLockTest
         await Task.WhenAll(taskList);
 
         _testOutputHelper.WriteLine($"库存数量：{stock.ToString()}");
-        Assert.True(stock >= 0);
+        Assert.Equal(0, stock);
     }
 
     /// <summary>
@@ -256,7 +141,7 @@ public class DistributedLockTest
     private async Task<int> SumAsync()
     {
         _testOutputHelper.WriteLine("拿到锁开始执行");
-        await Task.Delay(TimeSpan.FromSeconds(new Random().Next(1, 3)));
+        await Task.Delay(50);
         _testOutputHelper.WriteLine("我是异步方法");
 
         return 1;

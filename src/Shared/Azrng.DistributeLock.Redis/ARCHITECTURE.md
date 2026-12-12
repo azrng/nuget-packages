@@ -68,7 +68,7 @@
 │  - TakeLockAsync()    : 尝试获取锁                        │
 │  - ReleaseLockAsync() : 释放锁（Lua 脚本）                │
 │  - ExtendLockAsync()  : 续期锁                            │
-│  - IsConnected        : 检查连接状态                       │
+│  - 连接检查           : 检查连接状态                       │
 └──────────────────────┬──────────────────────────────────┘
                        │
                        ↓
@@ -111,139 +111,21 @@
 
 ## 核心组件
 
-### 1. RedisLockProvider (业务逻辑层)
+### 1. RedisLockProvider
 
-**职责**：
-- 实现 `ILockProvider` 接口
-- 生成唯一的锁值（GUID）
-- 管理 Redis 连接
-- 协调 `LockInstance` 和数据源提供者
+`AddRedisLockProvider` 注册单例连接和锁提供者。每次取锁使用独立的 GUID 锁值，并以 `LockInstance?` 将成功或等待超时返回给调用方。
 
-**关键代码**：
-```csharp
-public class RedisLockProvider : ILockProvider
-{
-    private readonly ILogger<RedisLockProvider> _logger;
-    private readonly RedisLockOptions _options;
-    private readonly ConnectionMultiplexer _connection;
-    private readonly IDatabase _database;
+### 2. RedisLockDataSourceProvider
 
-    public RedisLockProvider(
-        IOptions<RedisLockOptions> options,
-        ILogger<RedisLockProvider> logger,
-        ConnectionMultiplexer connection)
-    {
-        _options = options.Value;
-        _logger = logger;
-        _connection = connection;
-        _database = _connection.GetDatabase();
-    }
+数据源检查连接状态，并通过 `IDatabase` 的锁方法获取、续期及释放。所有权校验和写操作由服务端原子执行。下文 Lua 代码表示等价操作语义。
 
-    public async Task<IAsyncDisposable?> LockAsync(
-        string lockKey,
-        TimeSpan? expire = null,
-        TimeSpan? getLockTimeOut = null,
-        bool autoExtend = true)
-    {
-        // 1. 生成唯一锁值（防止误解锁）
-        var lockValue = Guid.NewGuid().ToString();
+### 3. LockInstance
 
-        // 2. 设置默认值
-        expire ??= _options.DefaultExpireTime;
-        getLockTimeOut ??= TimeSpan.FromSeconds(5);
+自动续期要求租期至少 100 毫秒。正常间隔为租期的三分之一，最长 10 秒。`LockInstance` 记录最近一次成功操作开始的单调计时，以保证操作耗时计入租期。
 
-        // 3. 创建数据源提供者
-        var dataSource = new RedisLockDataSourceProvider(_database, _connection);
-
-        // 4. 创建锁实例
-        var lockData = new LockInstance(dataSource, lockKey, lockValue,
-            _logger, autoExtend, expire.Value);
-
-        // 5. 尝试获取锁
-        var flag = await lockData.LockAsync(expire.Value, getLockTimeOut.Value);
-
-        return flag ? lockData : null;
-    }
-}
-```
-
-### 2. RedisLockDataSourceProvider (数据访问层)
-
-**职责**：
-- 实现 `ILockDataSourceProvider` 接口
-- 执行 Redis 原子操作
-- 检查连接状态
-
-**关键代码**：
-```csharp
-internal class RedisLockDataSourceProvider : ILockDataSourceProvider
-{
-    private readonly IDatabase _database;
-    private readonly ConnectionMultiplexer _connection;
-
-    public bool IsConnected => _connection.IsConnected;
-
-    public async Task<bool> TakeLockAsync(
-        string lockKey,
-        string lockValue,
-        TimeSpan expireTime,
-        TimeSpan getLockTimeOut)
-    {
-        // 1. 检查连接状态
-        if (!IsConnected)
-        {
-            throw new InvalidOperationException("Redis连接不可用");
-        }
-
-        // 2. 首次尝试获取锁（原子操作）
-        var flag = await _database.LockTakeAsync(lockKey, lockValue, expireTime);
-        if (flag)
-            return true;
-
-        // 3. 使用 CancellationToken 处理超时
-        using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-        var cancellationToken = tokenSource.Token;
-
-        // 4. 循环重试
-        while (true)
-        {
-            // 尝试获取锁
-            flag = await _database.LockTakeAsync(lockKey, lockValue, expireTime);
-            if (flag)
-                return true;
-
-            // 等待后重试，超时时抛出 TaskCanceledException
-            await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
-        }
-    }
-
-    public async Task ReleaseLockAsync(string lockKey, string lockValue)
-    {
-        // 使用 LockReleaseAsync 确保只删除自己的锁
-        await _database.LockReleaseAsync(lockKey, lockValue);
-    }
-
-    public async Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
-    {
-        // 使用 LockExtendAsync 原子性地延长锁的过期时间
-        return await _database.LockExtendAsync(lockKey, lockValue, extendTime);
-    }
-}
-```
-
-### 3. LockInstance (Core 层)
-
-**职责**：
-- 管理单个锁的生命周期
-- 实现自动续期机制
-- 实现 `IAsyncDisposable` 接口
-
-**关键功能**：
-- 获取锁（调用 `TakeLockAsync`）
-- 启动自动续期任务（如果启用）
-- 释放锁（调用 `ReleaseLockAsync`）
-- 停止自动续期任务
-- 记录续期失败次数
+- 明确失去所有权时立即取消 `LockLostToken`。续期抛出临时异常时只在剩余租期内重试，连续 3 次异常或租期内未确认成功即通知业务。
+- 业务需要主动响应 `LockLostToken`。自动续期不能阻止进程暂停后旧任务继续写入。
+- 等待续期时只弱引用锁实例。使用 `await using` 确定释放时机，释放时先停止续期，再按锁值解锁。底层释放异常会传递给调用方。
 
 ### 4. RedisLockOptions (配置)
 
@@ -274,59 +156,15 @@ public class RedisLockOptions
 
 ### 加锁原理
 
-#### 1. Redis LockTakeAsync 实现
+`LockTakeAsync` 只在键不存在时设置锁值和过期时间。等待预算包括首次请求，竞争失败后间隔 10 毫秒重试。零等待只发送一次请求。
 
-`StackExchange.Redis` 的 `LockTakeAsync` 方法封装了以下 Redis 命令：
-
-```
-SET lock_key lock_value EX expire_time NX
-```
-
-**参数说明**：
-- `lock_key`: 锁的键名
-- `lock_value`: 锁的值（使用 GUID，防止误解锁）
-- `EX expire_time`: 设置过期时间（秒），防止死锁
-- `NX`: 仅当键不存在时设置
-
-**原子性保证**：
-- Redis 保证 `SET NX EX` 是原子操作
-- 多个客户端同时执行时，只有一个能成功
-
-#### 2. 自旋重试机制
-
-```csharp
-while (true)
-{
-    // 尝试获取锁
-    flag = await _database.LockTakeAsync(lockKey, lockValue, expireTime);
-    if (flag)
-        return true;
-
-    // 短暂等待后重试
-    await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
-}
-```
-
-**特点**：
-- 每次重试间隔 10ms
-- 使用 `CancellationToken` 处理超时
-- 超时时抛出 `TaskCanceledException`
-
-#### 3. 超时处理
-
-```csharp
-using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-var cancellationToken = tokenSource.Token;
-
-// Task.Delay 会在超时时抛出 TaskCanceledException
-await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
-```
+已发送的 Redis 命令无法撤回。客户端等待超时时会返回 `null`，并继续观察命令结果。若迟到的结果表明获取成功，后台只释放匹配原锁值的键。连接中断或释放失败时，键仍可能保留到过期。
 
 ### 解锁原理
 
 #### 1. Redis LockReleaseAsync 实现
 
-`StackExchange.Redis` 的 `LockReleaseAsync` 方法使用 Lua 脚本确保原子性：
+`LockReleaseAsync` 的等价操作如下。
 
 ```lua
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -354,7 +192,7 @@ end
 
 #### 1. Redis LockExtendAsync 实现
 
-`StackExchange.Redis` 的 `LockExtendAsync` 方法也使用 Lua 脚本：
+`LockExtendAsync` 的等价操作如下。
 
 ```lua
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -372,66 +210,7 @@ end
 
 #### 2. 自动续期机制
 
-在 `LockInstance` 中实现：
-
-```csharp
-private async Task AutoExtendStart(CancellationToken cancellationToken)
-{
-    // 续期间隔：使用过期时间的 1/3
-    var extendInterval = TimeSpan.FromSeconds(
-        Math.Max(1, Math.Min(10, _expireTime.TotalSeconds / 3))
-    );
-
-    while (!cancellationToken.IsCancellationRequested && !_isDisposed)
-    {
-        try
-        {
-            await Task.Delay(extendInterval, cancellationToken);
-
-            // 续期锁
-            var extendSuccess = await _lockDataSourceProvider
-                .ExtendLockAsync(_lockKey, _lockValue, _expireTime);
-
-            if (extendSuccess)
-            {
-                _extendFailureCount = 0; // 重置失败计数器
-            }
-            else
-            {
-                _extendFailureCount++;
-
-                // 连续失败 3 次后停止续期
-                if (_extendFailureCount >= MaxExtendFailureCount)
-                {
-                    _logger.LogError("分布式锁续期连续失败，停止续期");
-                    break;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            break; // 正常取消
-        }
-        catch (Exception ex)
-        {
-            _extendFailureCount++;
-            // 错误处理...
-        }
-    }
-}
-```
-
-**续期间隔计算**：
-- 基础间隔：`expireTime / 3`
-- 最小间隔：1 秒
-- 最大间隔：10 秒
-
-**失败处理**：
-- 连续失败 3 次后停止续期
-- 记录错误日志
-- 通知上层应用
-
----
+由 Core 统一执行。Redis 返回 `false` 表示已无法确认当前持有者，立即通知业务停止。
 
 ## Redis 分布式锁算法
 
@@ -603,9 +382,9 @@ end
  │                  │                      │                         │
  │                  │ [成功? 重置计数器]    │                         │
  │                  │                      │                         │
- │                  │ [失败? 增加计数器]    │                         │
+ │                  │ [失败? 通知丢锁  ]    │                         │
  │                  │                      │                         │
- │                  │ [计数器 >= 3? 停止]  │                         │
+ │                  │ [异常? 限时重试   ]  │                         │
  │                  │                      │                         │
  │                  │ Delay(extendInterval)│                         │
  │                  │                      │                         │
@@ -662,7 +441,7 @@ end
 **解决方案**：
 1. **依赖服务器时钟**：过期时间由 Redis 服务器计算
 2. **宽松的续期策略**：在过期时间的 1/3 处续期
-3. **多次重试**：允许续期失败重试
+3. **多次重试**：仅在剩余租期内重试临时异常
 
 ---
 
@@ -716,41 +495,7 @@ T3: 客户端 B 在新 Master 获取锁成功
 
 ### 故障恢复策略
 
-#### 1. 自动续期失败
-
-```csharp
-if (extendSuccess)
-{
-    _extendFailureCount = 0; // 重置失败计数器
-}
-else
-{
-    _extendFailureCount++;
-
-    if (_extendFailureCount >= MaxExtendFailureCount)
-    {
-        _logger.LogError("分布式锁续期连续失败，停止续期");
-        break; // 停止续期，让锁自然过期
-    }
-}
-```
-
-#### 2. 连接断开检测
-
-```csharp
-public bool IsConnected => _connection.IsConnected;
-
-public async Task<bool> TakeLockAsync(...)
-{
-    if (!IsConnected)
-    {
-        throw new InvalidOperationException("Redis连接不可用");
-    }
-    // ...
-}
-```
-
----
+业务应把 `LockLostToken` 传入长任务。发生网络分区、故障切换或进程暂停时，令牌通知可能晚于实际丢锁。对不可重复执行的操作，还应在业务数据层校验幂等条件。
 
 ## 适用场景
 
@@ -832,71 +577,25 @@ await db.LockReleaseAsync(lockKey, lockValue);
 
 ### 3. 合理的过期时间
 
-**原则**：
-- 过期时间 > 业务执行时间
-- 过期时间 < 业务可接受的最大等待时间
-- 启用自动续期时，过期时间可以设置较短
-
-**示例**：
-```csharp
-// 短时间任务 + 自动续期
-await _lockProvider.LockAsync("key",
-    expire: TimeSpan.FromSeconds(10),   // 较短的过期时间
-    autoExtend: true);                   // 启用自动续期
-
-// 长时间任务 + 手动管理
-await _lockProvider.LockAsync("key",
-    expire: TimeSpan.FromMinutes(5),     // 足够长的过期时间
-    autoExtend: false);                  // 禁用自动续期
-```
-
----
+自动续期的租期至少为 100 毫秒，实际设置要为网络往返和调度延迟留出余量。关闭自动续期时，应确保租期覆盖业务执行时间。
 
 ## 最佳实践
 
 ### 1. 锁键命名规范
 
-```csharp
-// 推荐：使用命名空间
-var lockKey = "myapp:orders:process:order_12345";
-
-// 推荐：包含业务标识
-var lockKey = $"myapp:{resource}:{operation}:{identifier}";
-
-// 不推荐：过于简单
-var lockKey = "lock"; // 容易冲突
-```
+使用稳定的资源标识，例如 `myapp:orders:process:12345`。所有需要互斥的请求应生成相同的键。
 
 ### 2. 设置合理的超时
 
-```csharp
-// 获取锁超时：应该大于业务平均等待时间
-var getLockTimeOut = TimeSpan.FromSeconds(10);
+获取锁的最长等待时间和持有锁的租期相互独立。请求只允许尝试一次时，可以设置 `getLockTimeOut: TimeSpan.Zero`。
 
-// 锁过期时间：应该大于业务执行时间
-var expire = TimeSpan.FromMinutes(5);
-```
-
-### 3. 始终使用 using 语句
+### 3. 使用 `await using` 释放锁
 
 ```csharp
-// 推荐：自动释放锁
-await using var lockInstance = await _lockProvider.LockAsync("key");
-if (lockInstance != null)
-{
-    // 执行业务逻辑
-}
-
-// 不推荐：手动管理
-var lockInstance = await _lockProvider.LockAsync("key");
-try
-{
-    // 执行业务逻辑
-}
-finally
-{
-    await lockInstance.DisposeAsync();
-}
+await using var handle = await _lockProvider.LockAsync(
+    lockKey, expire: TimeSpan.FromSeconds(10), getLockTimeOut: TimeSpan.FromSeconds(2));
+if (handle != null)
+    await ProcessAsync(handle.LockLostToken);
 ```
 
 ### 4. 处理获取锁失败
@@ -933,8 +632,8 @@ if (lockInstance.ExtendFailureCount > 0)
 | **部署要求** | 需要 Redis | 需要数据库 | 无需额外组件 |
 | **网络依赖** | 有 | 有 | 无 |
 | **进程隔离** | ✅ | ✅ | ❌ |
-| **锁值验证** | ✅ | ✅ | ❌ |
-| **自动过期** | ✅ | ✅ | ❌ |
+| **锁值验证** | ✅ | ✅ | ✅ |
+| **自动过期** | ✅ | ✅ | ✅ |
 | **自动续期** | ✅ | ✅ | ✅ |
 | **故障恢复** | Sentinel/Cluster | 数据库HA | N/A |
 | **运维复杂度** | 中等 | 中等 | 低 |

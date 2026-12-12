@@ -11,7 +11,7 @@ namespace Azrng.DistributeLock.InMemory
         public InMemoryLockProvider(ILogger<InMemoryLockProvider> logger)
         {
             _logger = logger;
-            _inMemoryLockDataSourceProvider = new InMemoryLockDataSourceProvider();
+            _inMemoryLockDataSourceProvider = new InMemoryLockDataSourceProvider(logger);
         }
 
         public async Task<LockInstance?> LockAsync(string lockKey, TimeSpan? expire = null, TimeSpan? getLockTimeOut = null,

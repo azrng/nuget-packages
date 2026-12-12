@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using Azrng.DistributeLock.Core;
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
 
 namespace Azrng.DistributeLock.InMemory
 {
-    internal class InMemoryLockDataSourceProvider : ILockDataSourceProvider
+    internal class InMemoryLockDataSourceProvider(ILogger logger) : PollingLockDataSource(logger)
     {
         private readonly ConcurrentDictionary<string, LockEntry> _locks = new ConcurrentDictionary<string, LockEntry>();
 
@@ -12,30 +14,16 @@ namespace Azrng.DistributeLock.InMemory
         /// </summary>
         private sealed record LockEntry(string Value, DateTime ExpireAtUtc);
 
-        public async Task<bool> TakeLockAsync(string lockKey, string lockValue, TimeSpan expireTime, TimeSpan getLockTimeOut)
-        {
-            if (TryTake(lockKey, lockValue, expireTime))
-                return true;
+        protected override Task<bool> TryTakeAsync(string key, string value, TimeSpan expire, Stopwatch lease, CancellationToken token)
+            => Task.FromResult(TryTake(key, value, expire));
 
-            using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-            var cancellationToken = tokenSource.Token;
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (TryTake(lockKey, lockValue, expireTime))
-                    return true;
-
-                await Task.Delay(10, cancellationToken);
-            }
-        }
-
-        public Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
+        public override Task<bool> ExtendLockAsync(string lockKey, string lockValue, TimeSpan extendTime)
         {
             while (true)
             {
                 // 只允许持有者续期，且已过期的锁不再续期（与 Redis / PG 语义保持一致）
                 if (!_locks.TryGetValue(lockKey, out var existing) || existing.Value != lockValue ||
-                    existing.ExpireAtUtc < DateTime.UtcNow)
+                    existing.ExpireAtUtc <= DateTime.UtcNow)
                 {
                     return Task.FromResult(false);
                 }
@@ -46,7 +34,7 @@ namespace Azrng.DistributeLock.InMemory
             }
         }
 
-        public Task ReleaseLockAsync(string lockKey, string lockValue)
+        public override Task ReleaseLockAsync(string lockKey, string lockValue)
         {
             while (true)
             {
@@ -68,7 +56,7 @@ namespace Azrng.DistributeLock.InMemory
             if (_locks.TryAdd(lockKey, entry))
                 return true;
 
-            return _locks.TryGetValue(lockKey, out var existing) && existing.ExpireAtUtc < DateTime.UtcNow &&
+            return _locks.TryGetValue(lockKey, out var existing) && existing.ExpireAtUtc <= DateTime.UtcNow &&
                    _locks.TryUpdate(lockKey, entry, existing);
         }
     }

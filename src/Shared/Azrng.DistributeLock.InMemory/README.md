@@ -1,11 +1,11 @@
 # Azrng.DistributeLock.InMemory
 
-这是一个基于内存实现的分布式锁库，适用于单机环境或多进程共享内存的场景。它是 Azrng.DistributeLock.Core 的具体实现之一。
+这是一个基于内存实现的分布式锁库，适用于同一个锁提供者实例内的并发控制。它是 Azrng.DistributeLock.Core 的具体实现之一。
 
 ## 功能特性
 
 - 基于内存的分布式锁实现
-- 适用于单机多进程环境
+- 同一依赖注入容器内共享单例锁提供者
 - 支持锁的自动续期机制
 - 支持可配置的锁过期时间和获取锁超时时间
 - 基于 ConcurrentDictionary 实现线程安全
@@ -22,8 +22,16 @@ Install-Package Azrng.DistributeLock.InMemory
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.DistributeLock.InMemory
+dotnet add package Azrng.DistributeLock.InMemory --version 0.4.0
 ```
+
+## 取锁和释放
+
+- 取锁默认最多等待 5 秒。等待时间大于零时，首次请求和重试共用这段时间，超时返回 `null`。`TimeSpan.Zero` 表示只尝试一次，仍需等待这一次操作的结果。
+- 自动续期默认开启，租期至少 100 毫秒。需要更短的租期时显式传入 `autoExtend: false`，并确保业务在租期内完成。
+- 自动续期时把 `LockLostToken` 传给支持取消的业务。确认所有权丢失后立即取消令牌。暂时异常仅在已确认租期内重试，连续 3 次异常或租期耗尽时停止续期并通知业务。
+- 使用 `await using` 释放锁。一个实例只能成功获取一次，重复释放安全。底层释放失败会向调用方抛出异常。不要依赖垃圾回收释放锁。
+- 每个服务集合只注册一种锁实现，重复调用内置注册方法保留首次注册的提供者和配置。
 
 ## 使用方法
 
@@ -53,12 +61,12 @@ public class MyService
     public async Task DoWorkAsync()
     {
         // 获取分布式锁
-        using var lockInstance = await _lockProvider.LockAsync("my_lock_key");
+        await using var lockInstance = await _lockProvider.LockAsync("my_lock_key");
 
         if (lockInstance != null)
         {
             // 成功获取锁，执行临界区代码
-            // 锁会在 using 语句结束时自动释放
+            // 锁会在 await using 语句结束时自动释放
             await DoCriticalWorkAsync();
         }
         else
@@ -71,7 +79,7 @@ public class MyService
     public async Task DoWorkWithCustomParamsAsync()
     {
         // 获取分布式锁，设置过期时间和等待时间
-        using var lockInstance = await _lockProvider.LockAsync(
+        await using var lockInstance = await _lockProvider.LockAsync(
             "my_lock_key",
             expire: TimeSpan.FromSeconds(10),
             getLockTimeOut: TimeSpan.FromSeconds(3),
@@ -101,13 +109,13 @@ public class MyService
 
 1. 第一个请求会成功获取锁，键值对（锁值 + 过期时间）会被添加到字典中
 2. 后续请求会进入等待状态，直到锁被释放、过期或等待超时
-3. 锁会在 using 语句结束时自动释放，从字典中移除对应键值对
+3. 锁会在 await using 语句结束时自动释放，从字典中移除对应键值对
 4. 锁支持过期：持有者未释放且未续期时，过期后可被其他请求接管；释放和续期都会校验锁值，不会误操作他人持有的锁（与 Redis / PostgreSQL 实现语义一致）
 
 ## 适用场景
 
 - 单机部署的应用程序
-- 多进程共享同一内存空间的场景
+- 使用同一提供者的多线程任务
 - 测试环境或开发环境
 - 不需要跨机器协调的简单场景
 
@@ -115,7 +123,7 @@ public class MyService
 
 1. 该实现不适用于真正的分布式环境（多台机器）
 2. 应用程序重启会导致所有锁丢失
-3. 仅适用于同一进程域内的同步
+3. 每个提供者实例有独立字典。不同容器、不同进程之间需要使用 Redis 或 PostgreSQL 协调
 
 ## 版本更新记录
 

@@ -25,6 +25,10 @@ namespace Azrng.DistributeLock.Redis
             if (defaultExpireTime.HasValue && defaultExpireTime.Value <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(defaultExpireTime), "默认锁过期时间必须大于0");
 
+            // 已注册的锁提供者及其配置保持一致，避免重复注册只覆盖部分依赖。
+            if (services.Any(d => d.ServiceType == typeof(ILockProvider)))
+                return services;
+
             // 注册 RedisLockOptions
             services.AddOptions().Configure<RedisLockOptions>(x =>
             {

@@ -17,7 +17,7 @@
 ┌─────────────────────▼───────────────────────────────────┐
 │              接口抽象层 (Core Abstraction)                │
 │                 ILockProvider                            │
-│           Task<IAsyncDisposable?> LockAsync(...)         │
+│           Task<LockInstance?>     LockAsync(...)         │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
@@ -46,92 +46,7 @@
 
 ### 核心组件
 
-#### 1. 配置层 - [DbLockOptions.cs](DbLockOptions.cs)
-
-```csharp
-public class DbLockOptions
-{
-    public string ConnectionString { get; set; }      // 数据库连接字符串
-    public string Schema { get; set; }               // 默认: "public"
-    public string Table { get; set; }                // 默认: "distribute_lock"
-    public TimeSpan DefaultExpireTime { get; set; }  // 默认: 5秒
-}
-```
-
-**职责**：封装 PostgreSQL 分布式锁的配置选项。
-
-#### 2. 扩展注册层 - [LockProviderExtension.cs](LockProviderExtension.cs)
-
-```csharp
-public static class LockProviderExtension
-{
-    public static IServiceCollection AddDbLockProvider(
-        this IServiceCollection services,
-        string connectionString,
-        string schema = "public",
-        string table = "distribute_lock")
-    {
-        services.AddSingleton<ILockProvider, DbLockProvider>();
-        services.AddOptions().Configure<DbLockOptions>(...);
-        return services;
-    }
-}
-```
-
-**职责**：提供依赖注入扩展方法，将 `DbLockProvider` 注册为单例服务。
-
-#### 3. 锁提供者层 - [DbLockProvider.cs](DbLockProvider.cs)
-
-```csharp
-public class DbLockProvider : ILockProvider
-{
-    private readonly DbLockDataSourceProvider _dbLockDataSourceProvider;
-    private readonly ILogger<DbLockProvider> _logger;
-    private readonly DbLockOptions _options;
-
-    public async Task<IAsyncDisposable?> LockAsync(
-        string lockKey,
-        TimeSpan? expire = null,
-        TimeSpan? getLockTimeOut = null,
-        bool autoExtend = true)
-    {
-        var lockValue = Guid.NewGuid().ToString();
-        var lockData = new LockInstance(...);
-        var flag = await lockData.LockAsync(expire.Value, getLockTimeOut.Value);
-        return flag ? lockData : null;
-    }
-}
-```
-
-**职责**：
-- 实现 `ILockProvider` 接口
-- 初始化数据源提供者
-- 创建并返回 `LockInstance` 实例
-
-#### 4. 数据源提供层 - [DbLockDataSourceProvider.cs](DbLockDataSourceProvider.cs)
-
-```csharp
-internal class DbLockDataSourceProvider : ILockDataSourceProvider
-{
-    // 核心方法
-    public Task<bool> TakeLockAsync(...)      // 获取锁
-    public Task ReleaseLockAsync(...)         // 释放锁
-    public Task<bool> ExtendLockAsync(...)    // 续期锁
-    public void Init()                        // 初始化数据库表
-}
-```
-
-**职责**：
-- 封装与 PostgreSQL 的所有交互逻辑
-- 实现原子性的加锁、解锁和续期操作
-- 防止 SQL 注入攻击
-
-#### 5. 锁实例层 - [LockInstance.cs](../Azrng.DistributeLock.Core/LockInstance.cs)
-
-位于 Core 库中，负责：
-- 管理单个锁的生命周期
-- 实现自动续期机制
-- 实现 `IAsyncDisposable` 接口，确保锁的正确释放
+`AddDbLockProvider` 注册单例 `DbLockProvider` 和 `DbLockOptions`。首次解析提供者会校验表名、模式名并初始化锁表。每次取锁创建新的锁值和 `LockInstance`。锁操作独立于业务事务，连接不自动加入 `TransactionScope`。
 
 ## 核心设计原理
 
@@ -153,58 +68,9 @@ CREATE TABLE IF NOT EXISTS {schema}.{table} (
 
 ### 2. 加锁机制
 
-#### 核心算法
+每次尝试单独打开连接，以 `INSERT ... ON CONFLICT (key) DO UPDATE ... WHERE` 写入新锁或接管过期锁。只有当前行已经过期才允许覆盖。更新和过期判断均使用数据库的 UTC 时间。
 
-```
-1. 尝试插入锁记录
-   INSERT INTO {table} (key, value, expire_time)
-   VALUES (@lockKey, @lockValue, @expireTime)
-   ON CONFLICT (key) DO NOTHING
-
-2. 如果插入失败（num == 0）
-   → 删除过期锁
-   → 等待 10ms
-   → 重试步骤 1
-
-3. 如果插入成功（num > 0）
-   → 加锁成功，返回 true
-```
-
-#### 关键实现代码
-
-[DbLockDataSourceProvider.cs:39-79](DbLockDataSourceProvider.cs#L39-L79)
-
-```csharp
-public async Task<bool> TakeLockAsync(string lockKey, string lockValue,
-    TimeSpan expireTime, TimeSpan getLockTimeOut)
-{
-    using var tokenSource = new CancellationTokenSource(getLockTimeOut);
-    var insertSql = $"INSERT INTO {_schema}.{_table}(...) " +
-                    $"ON CONFLICT (key) DO NOTHING;";
-    var deleteExpiredSql = $"DELETE FROM {_schema}.{_table} " +
-                          $"WHERE expire_time < @currentTime;";
-
-    while (true)
-    {
-        tokenSource.Token.ThrowIfCancellationRequested();
-        var num = await connection.ExecuteAsync(insertSql, ...);
-
-        if (num == 0)
-        {
-            // 锁已被占用，尝试清理过期锁并重试
-            await connection.ExecuteAsync(deleteExpiredSql, ...);
-            await Task.Delay(10, cancellationToken);
-            continue;
-        }
-
-        return true;  // 加锁成功
-    }
-}
-```
-
-**原子性保证**：
-- 使用 PostgreSQL 的 `ON CONFLICT DO NOTHING` 语法保证插入的原子性
-- 主键约束确保同一时间只有一个客户端能持有特定 key 的锁
+连接等待、执行命令与重试都消耗取锁预算。每次尝试归还连接后才等待下一轮，避免让等待者占住续期和释放所需的连接。零等待执行一次 SQL，设置很短的数据库锁等待上限。超时或租期已经耗尽的成功结果不会交给调用方，后台按原锁值补偿释放。
 
 ### 3. 解锁机制
 
@@ -216,68 +82,17 @@ WHERE key = @lockKey AND value = @lockValue
 **关键点**：
 - 只删除匹配 `lockKey` 和 `lockValue` 的记录
 - 防止误删其他客户端持有的锁
-- 防止过期锁被误删
+- 释放后每个提供者最多每 5 分钟回收一批过期行，单批最多 100 条。使用 `FOR UPDATE SKIP LOCKED` 跳过正在处理的行。
 
-### 4. 续期机制
+### 4. 续期与释放
 
-#### 续期算法
-
-```
-续期间隔 = max(1秒, min(10秒, 过期时间 / 3))
-
-循环直到取消：
-1. 等待续期间隔
-2. 更新过期时间
-   UPDATE {table}
-   SET expire_time = @newExpireTime
-   WHERE key = @lockKey AND value = @lockValue
-
-3. 如果更新成功 → 重置失败计数器
-   如果更新失败 → 增加失败计数器
-                  失败次数 >= 3 → 停止续期
-```
-
-#### 续期任务启动
-
-[LockInstance.cs:146-150](../Azrng.DistributeLock.Core/LockInstance.cs#L146-L150)
-
-```csharp
-if (_autoExtendLock)
-{
-    _cancellationTokenSource = new CancellationTokenSource();
-    _autoExtendTask = AutoExtendStart(_cancellationTokenSource.Token);
-}
-```
-
-#### 续期核心实现
-
-[LockInstance.cs:171-233](../Azrng.DistributeLock.Core/LockInstance.cs#L171-L233)
-
-### 5. 资源释放机制
-
-#### 释放流程
-
-```
-DisposeAsync()
-    ↓
-标记 _isDisposed = true
-    ↓
-取消自动续期任务
-    ↓
-等待续期任务完成（最多2秒）
-    ↓
-调用 ReleaseLockAsync() 释放数据库锁
-```
-
-#### 核心代码
-
-[LockInstance.cs:239-291](../Azrng.DistributeLock.Core/LockInstance.cs#L239-L291)
+续期只更新键和持有者值均匹配、仍在有效期内的行。释放操作可重复执行，数据库错误由调用方处理。
 
 ## 安全特性
 
 ### 1. SQL 注入防护
 
-**标识符验证** [DbLockDataSourceProvider.cs:152-163](DbLockDataSourceProvider.cs#L152-L163)
+**标识符验证** [DbLockDataSourceProvider.cs](DbLockDataSourceProvider.cs)
 
 ```csharp
 private static bool IsValidIdentifier(string identifier)
@@ -295,20 +110,7 @@ private static bool IsValidIdentifier(string identifier)
 
 ### 2. 时区处理
 
-[SystemDateTime.cs](SystemDateTime.cs)
-
-```csharp
-public static DateTime Now()
-{
-    return DateTime.SpecifyKind(
-        DateTime.UtcNow.AddHours(8),  // 转换为 UTC+8
-        DateTimeKind.Unspecified);
-}
-```
-
-**设计目的**：
-- 统一时间处理，避免时区混乱
-- 使用 UTC+8 作为标准时区
+使用 `clock_timestamp() AT TIME ZONE 'utc'` 取得实际数据库时间。库内使用无时区时间戳表示 UTC，应用服务器的本地时区不参与计算。
 
 ## 并发控制
 
@@ -320,28 +122,15 @@ public static DateTime Now()
 
 ### 2. 线程安全
 
-```csharp
-private volatile bool _isDisposed;  // volatile 确保多线程可见性
-```
+同一个实例的取锁和释放串行执行，独立调用方由数据库主键和条件更新协调。
 
 ## 自动续期详解
 
-### 续期策略
+自动续期要求租期至少 100 毫秒。正常间隔为租期的三分之一，最长 10 秒。`LockInstance` 记录最近一次成功操作开始的单调计时，以保证操作耗时计入租期。
 
-| 锁过期时间 | 续期间隔 |
-|-----------|---------|
-| 3秒       | 1秒     |
-| 9秒       | 3秒     |
-| 30秒      | 10秒    |
-| 60秒      | 10秒    |
-
-**公式**：`续期间隔 = max(1, min(10, 过期时间 / 3))`
-
-### 失败处理
-
-- **最大连续失败次数**：3次
-- **失败后行为**：停止续期，记录错误日志
-- **失败恢复**：每次成功续期后重置计数器
+- 明确失去所有权时立即取消 `LockLostToken`。续期抛出临时异常时只在剩余租期内重试，连续 3 次异常或租期内未确认成功即通知业务。
+- 业务需要主动响应 `LockLostToken`。自动续期不能阻止进程暂停后旧任务继续写入。
+- 等待续期时只弱引用锁实例。使用 `await using` 确定释放时机，释放时先停止续期，再按锁值解锁。底层释放异常会传递给调用方。
 
 ## 使用流程图
 
@@ -356,7 +145,7 @@ DbLockProvider (单例)
    ↓
 LockInstance (创建)
    │
-   ├─→ [加锁] ─→ TakeLockAsync()
+   ├─→ [加锁] ─→ AcquireAsync()
    │                │
    │                ├─→ 成功 ─→ 启动自动续期任务
    │                │
@@ -397,7 +186,7 @@ LockInstance (创建)
 - 对一致性要求高于性能的场景
 
 ❌ **不适合**：
-- 单机多进程环境（建议使用内存锁）
+- 只需同一个提供者实例内互斥的场景可选内存锁
 - 超高并发场景（建议使用 Redis）
 - 对性能要求极高的场景
 
@@ -425,63 +214,19 @@ Npgsql (PostgreSQL 驱动)
 
 ## 最佳实践
 
-### 1. 锁粒度
+按业务资源生成稳定的锁键，缩短临界区，并按固定顺序获取多把锁。长任务应在锁丢失时尽快停止。
 
 ```csharp
-// ❌ 过粗的锁粒度
-using var lock1 = await _lockProvider.LockAsync("global_lock");
-
-// ✅ 合适的锁粒度
-using var lock2 = await _lockProvider.LockAsync($"update_user_{userId}");
-```
-
-### 2. 过期时间设置
-
-```csharp
-// ❌ 过长的过期时间
-using var lock = await _lockProvider.LockAsync("key", expire: TimeSpan.FromMinutes(10));
-
-// ✅ 合理的过期时间 + 自动续期
-using var lock = await _lockProvider.LockAsync("key",
-    expire: TimeSpan.FromSeconds(5),
-    autoExtend: true);
-```
-
-### 3. 错误处理
-
-```csharp
-using var lockInstance = await _lockProvider.LockAsync("my_key");
-if (lockInstance == null)
-{
-    // 获取锁失败的处理逻辑
-    _logger.LogWarning("无法获取锁，可能被其他进程占用");
+await using var handle = await provider.LockAsync($"order:{orderId}");
+if (handle is null)
     return;
-}
 
-// 执行临界区代码
-```
-
-### 4. 避免死锁
-
-```csharp
-// ❌ 可能导致死锁
-using var lock1 = await _lockProvider.LockAsync("lock_a");
-using var lock2 = await _lockProvider.LockAsync("lock_b");
-
-// ✅ 使用单个锁或按固定顺序获取
-using var lock = await _lockProvider.LockAsync("lock_a_b");
+await ProcessOrderAsync(orderId, handle.LockLostToken);
 ```
 
 ## 监控与日志
 
-### 日志级别
-
-| 级别 | 场景 | 代码位置 |
-|-----|------|---------|
-| Error | 初始化失败 | DbLockProvider.cs:29 |
-| Error | 获取锁异常 | LockInstance.cs:162 |
-| Warning | 续期失败 | LockInstance.cs:192 |
-| Error | 释放锁异常 | LockInstance.cs:288 |
+关注初始化异常、续期失败、锁丢失、补偿释放失败和过期记录清理异常。业务应记录释放异常并避免输出锁值。
 
 ## 版本历史
 

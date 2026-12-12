@@ -27,6 +27,10 @@ namespace Azrng.DistributeLock.PostgreSql
             if (string.IsNullOrWhiteSpace(table))
                 throw new ArgumentException("table 不能为空", nameof(table));
 
+            // 已注册的锁提供者及其配置保持一致，避免重复注册只覆盖部分依赖。
+            if (services.Any(d => d.ServiceType == typeof(ILockProvider)))
+                return services;
+
             services.AddSingleton<ILockProvider, DbLockProvider>();
             services.AddOptions().Configure<DbLockOptions>(x =>
             {

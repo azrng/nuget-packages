@@ -77,7 +77,7 @@ public class LockExpireAndLostTest
     }
 
     /// <summary>
-    /// 续期连续失败达到上限后，LockLostToken 被取消通知业务锁已丢失
+    /// 续期明确返回失败后，LockLostToken 被取消通知业务锁已丢失
     /// </summary>
     [Fact]
     public async Task LockLostToken_Cancelled_WhenExtendKeepsFailing()
@@ -89,10 +89,10 @@ public class LockExpireAndLostTest
         var lost = new TaskCompletionSource();
         await using var registration = instance.LockLostToken.Register(() => lost.TrySetResult());
 
-        // 续期间隔约333ms，连续失败3次约1秒后应触发通知
+        // 续期间隔约333ms，第一次确认丢锁后应触发通知
         await Task.WhenAny(lost.Task, Task.Delay(TimeSpan.FromSeconds(5)));
         Assert.True(lost.Task.IsCompleted);
-        Assert.Equal(3, instance.ExtendFailureCount);
+        Assert.Equal(1, instance.ExtendFailureCount);
 
         await instance.DisposeAsync();
         Assert.True(instance.IsDisposed);

@@ -1,5 +1,6 @@
 ﻿using Azrng.DistributeLock.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Azrng.DistributeLock.InMemory
 {
@@ -15,7 +16,7 @@ namespace Azrng.DistributeLock.InMemory
         /// <returns></returns>
         public static IServiceCollection AddInMemory(this IServiceCollection services)
         {
-            services.AddSingleton<ILockProvider, InMemoryLockProvider>();
+            services.TryAddSingleton<ILockProvider, InMemoryLockProvider>();
             return services;
         }
     }

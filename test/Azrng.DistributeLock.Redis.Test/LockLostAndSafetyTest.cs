@@ -18,9 +18,9 @@ public class LockLostAndSafetyTest
     }
 
     /// <summary>
-    /// 锁被外部删除后，续期连续失败应触发 LockLostToken 通知
+    /// 锁被外部删除后，首次续期失败应触发 LockLostToken 通知
     /// </summary>
-    [Fact]
+    [RedisFact]
     public async Task LockLostToken_Cancelled_WhenKeyDeletedExternally()
     {
         var lockKey = Guid.NewGuid().ToString();
@@ -34,10 +34,10 @@ public class LockLostAndSafetyTest
         // 模拟锁被外部删除（如误删、故障恢复清理）
         await _database.KeyDeleteAsync(lockKey);
 
-        // 续期间隔约666ms，连续失败3次约2秒后应触发通知
+        // 续期间隔约666ms，第一次确认所有权丢失后应触发通知
         await Task.WhenAny(lost.Task, Task.Delay(TimeSpan.FromSeconds(10)));
         Assert.True(lost.Task.IsCompleted, "锁被外部删除后应触发锁丢失通知");
-        Assert.True(lockInstance.ExtendFailureCount >= 3);
+        Assert.Equal(1, lockInstance.ExtendFailureCount);
 
         await lockInstance.DisposeAsync();
     }
@@ -45,7 +45,7 @@ public class LockLostAndSafetyTest
     /// <summary>
     /// 锁过期被接管后，旧实例释放不会误删新持有者的锁
     /// </summary>
-    [Fact]
+    [RedisFact]
     public async Task ExpiredLock_TakenOver_StaleReleaseIsNoop()
     {
         var lockKey = Guid.NewGuid().ToString();
