@@ -69,6 +69,7 @@
     <Project Path="test/Azrng.EventBus.Core.Test/Azrng.EventBus.Core.Test.csproj" />
     <Project Path="test/Azrng.EventBus.InMemory.Test/Azrng.EventBus.InMemory.Test.csproj" />
     <Project Path="test/Azrng.EventBus.RabbitMQ.Test/Azrng.EventBus.RabbitMQ.Test.csproj" />
+    <Project Path="test/Azrng.SettingConfig.Test/Azrng.SettingConfig.Test.csproj" />
     <Project Path="test/Azrng.SettingConfig.BasicAuthorization.Test/Azrng.SettingConfig.BasicAuthorization.Test.csproj" />
     <Project Path="test/Common.Core.Test/Common.Core.Test.csproj" />
     <Project Path="test/Common.HttpClients.Next.Test/Common.HttpClients.Next.Test.csproj" />

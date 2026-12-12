@@ -4,7 +4,7 @@ namespace Azrng.SettingConfig.Attributes
 {
     /// <summary>
     /// 匹配路由设置
-    /// 使用 ServiceCollectionExtensions.CurrentApiRoutePrefix 动态配置路由前缀
+    /// 使用宿主的 MVC 约定覆盖默认路由前缀
     /// </summary>
     public class SettingMatchRouteAttribute : Attribute, IRouteTemplateProvider
     {
@@ -13,7 +13,7 @@ namespace Azrng.SettingConfig.Attributes
         /// 控制器方法的路由（如 [HttpGet("page")]）会直接附加此前缀
         /// 例如：/api/configDashboard/page
         /// </summary>
-        public string Template => $"{ServiceCollectionExtensions.CurrentApiRoutePrefix.TrimEnd('/')}";
+        public string Template => "/api/setting";
 
         /// <summary>
         /// 路由顺序

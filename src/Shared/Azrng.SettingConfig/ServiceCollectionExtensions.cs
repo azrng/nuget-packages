@@ -1,10 +1,13 @@
+using System.Data;
+using Azrng.Dapper.Repository;
+using Azrng.SettingConfig.Controller;
 using Azrng.SettingConfig.Interface;
 using Azrng.SettingConfig.Service;
+using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
-using System.Data;
-using Azrng.Dapper;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace Azrng.SettingConfig;
 
@@ -13,12 +16,6 @@ namespace Azrng.SettingConfig;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
-    /// <summary>
-    /// 当前配置的 API 路由前缀（用于特性路由）
-    /// 注意：特性类无法使用依赖注入，因此使用静态字段传递配置
-    /// </summary>
-    internal static string CurrentApiRoutePrefix = "/api/platform";
-
     /// <summary>
     /// 添加配置服务（使用默认回调接口）
     /// </summary>
@@ -40,36 +37,46 @@ public static class ServiceCollectionExtensions
     public static void AddSettingConfig<TConnectInterface>(this IServiceCollection services,
         Action<DashboardOptions> setupAction) where TConnectInterface : class, IConnectInterface
     {
-        // 添加控制器支持
-        services.AddControllers().AddApplicationPart(typeof(ServiceCollectionExtensions).Assembly);
-
-        // 配置选项
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(setupAction);
         var options = new DashboardOptions();
-        setupAction.Invoke(options);
+        setupAction(options);
         options.ParamVerify();
 
-        // 保存路由前缀供特性使用
-        CurrentApiRoutePrefix = options.ApiRoutePrefix;
+        services.AddControllers(mvc => mvc.Conventions.Add(new SettingRouteConvention(options.ApiRoutePrefix)))
+            .AddApplicationPart(typeof(SystemSettingController).Assembly);
+        services.AddSingleton(Options.Create(options));
+        services.AddHttpContextAccessor();
 
-        // 注册配置选项到 Options 模式（供中间件和服务使用）
-        services.Configure(Options.DefaultName, setupAction);
-
-        // 注册数据库连接
-        services.AddScoped<IDbConnection>(_ => new NpgsqlConnection(options.DbConnectionString));
-
-        // 注册回调接口
-        services.AddScoped<IConnectInterface, TConnectInterface>();
-
-        // 注册仓储和服务
-        services.AddDapper();
-        services.AddScoped<IDataSourceProvider, PgsqlDataSourceProvider>();
-        services.AddScoped<IConfigSettingService, ConfigSettingService>();
-        services.AddScoped<IConfigExternalProvideService, ConfigExternalProvideService>();
-
-        // 注册单例服务
-        services.AddSingleton<ManifestResourceService>();
-
-        // 注入内存缓存（方便使用 Redis 替换）
+        // 配置库使用独立连接，兼容未注册业务数据库的旧宿主。
+        services.TryAddScoped<IDbConnection>(_ => new NpgsqlConnection(options.DbConnectionString));
+        services.TryAddScoped<IDapperRepository, DapperRepository>();
+        services.AddScoped<SettingDatabase>(_ => new SettingDatabase(options.DbConnectionString));
+        services.TryAddScoped<IConnectInterface, TConnectInterface>();
+        services.TryAddScoped<IDataSourceProvider, PgsqlDataSourceProvider>();
+        services.TryAddScoped<IConfigSettingService, ConfigSettingService>();
+        services.TryAddScoped<IConfigExternalProvideService, ConfigExternalProvideService>();
+        services.TryAddSingleton<ManifestResourceService>();
         services.AddDistributedMemoryCache();
+    }
+
+    // MVC 按宿主构造路由模型，避免静态字段把不同宿主的路由串在一起。
+    private sealed class SettingRouteConvention : IApplicationModelConvention
+    {
+        private readonly string _prefix;
+
+        public SettingRouteConvention(string prefix) => _prefix = prefix.TrimEnd('/');
+
+        public void Apply(ApplicationModel application)
+        {
+            foreach (var controller in application.Controllers.Where(c => c.ControllerType == typeof(SystemSettingController)))
+            {
+                foreach (var selector in controller.Selectors)
+                {
+                    if (selector.AttributeRouteModel != null)
+                        selector.AttributeRouteModel.Template = _prefix;
+                }
+            }
+        }
     }
 }

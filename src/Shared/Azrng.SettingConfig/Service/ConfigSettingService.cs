@@ -4,6 +4,8 @@ using Azrng.SettingConfig.Dto;
 using Azrng.SettingConfig.Interface;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Http;
 
 namespace Azrng.SettingConfig.Service;
 
@@ -16,21 +18,29 @@ internal class ConfigSettingService : BaseService, IConfigSettingService
     private readonly ILogger<ConfigSettingService> _logger;
     private readonly IDistributedCache _cache;
     private readonly IConnectInterface _connectInterface;
+    private readonly DashboardOptions _options;
+    private readonly IHttpContextAccessor _httpContextAccessor;
 
     public ConfigSettingService(IDataSourceProvider dataSourceProvider,
                                 ILogger<ConfigSettingService> logger,
                                 IDistributedCache cache,
-                                IConnectInterface connectInterface)
+                                IConnectInterface connectInterface,
+                                IOptions<DashboardOptions> options,
+                                IHttpContextAccessor httpContextAccessor)
     {
         _dataSourceProvider = dataSourceProvider;
         _logger = logger;
         _cache = cache;
         _connectInterface = connectInterface;
+        _options = options.Value;
+        _httpContextAccessor = httpContextAccessor;
     }
 
     public async Task<GetSettingPageListResult> GetPageListAsync(GetSettingPageListRequest request)
     {
-        var total = await _dataSourceProvider.GetConfigCount();
+        var total = _dataSourceProvider is PgsqlDataSourceProvider pg
+            ? await pg.GetConfigCount(request.Keyword, request.Version)
+            : await _dataSourceProvider.GetConfigCount();
         var row = await _dataSourceProvider.GetPageListAsync(request.PageIndex, request.PageSize, request.Keyword,
             request.Version);
 
@@ -61,14 +71,13 @@ internal class ConfigSettingService : BaseService, IConfigSettingService
                 return Fail<bool>(errMsg);
             }
 
-            // 清除缓存
-            var cacheKey = SettingConfigConst.ConfigPrefix + key;
-            await _cache.RemoveAsync(cacheKey);
             var flag = await _dataSourceProvider.UpdateConfigVersionAsync(request.ConfigId, request.Value,
-                request.Description, string.Empty);
+                request.Description, _httpContextAccessor.HttpContext.GetOperatorName());
 
             if (!flag)
                 return Fail<bool>("更新失败");
+
+            await SettingConfigConst.InvalidateAsync(_cache, _options, key);
 
             // 编辑成功后回调
             try
@@ -100,20 +109,27 @@ internal class ConfigSettingService : BaseService, IConfigSettingService
 
     public async Task<IResultModel<bool>> DeleteConfigAsync(int configId)
     {
-        if (configId == 0)
+        if (configId <= 0)
             return Fail<bool>("版本ID无效");
         try
         {
-            var config = await _dataSourceProvider.GetConfigInfoAsync(configId);
+            var config = await _dataSourceProvider.GetConfigDetails(configId);
             if (config is null)
                 return Fail<bool>("配置标识无效");
 
-            // 清除缓存
-            var cacheKey = SettingConfigConst.ConfigPrefix + config.Key;
-            await _cache.RemoveAsync(cacheKey);
+            var (valid, error) = await _connectInterface.ItemValidate(new UpdateConfigDetailsRequest
+            {
+                ConfigId = configId,
+                Description = config.Description,
+                Value = config.Value
+            });
+            if (!valid)
+                return Fail<bool>(error);
 
-            // 删除配置
-            await _dataSourceProvider.DeleteConfigAsync(configId);
+            if (!await _dataSourceProvider.DeleteConfigAsync(configId))
+                return Fail<bool>("删除配置失败");
+
+            await SettingConfigConst.InvalidateAsync(_cache, _options, config.Key);
 
             // 删除成功后回调
             try
@@ -150,15 +166,13 @@ internal class ConfigSettingService : BaseService, IConfigSettingService
                 return Fail<bool>("历史记录不存在");
             }
 
-            // 清除缓存
-            var cacheKey = SettingConfigConst.ConfigPrefix + historyInfo.Key;
-            await _cache.RemoveAsync(cacheKey);
-
             // 恢复配置
             var result = await _dataSourceProvider.RestoreConfigAsync(historyId).ConfigureAwait(false);
 
             if (!result)
                 return Fail<bool>("恢复配置失败");
+
+            await SettingConfigConst.InvalidateAsync(_cache, _options, historyInfo.Key);
 
             // 恢复成功后回调
             try

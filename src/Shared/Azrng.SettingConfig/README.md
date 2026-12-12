@@ -1,415 +1,80 @@
 # Azrng.SettingConfig
 
-> 一个轻量级、高性能的业务配置管理解决方案，为 ASP.NET Core 应用提供可视化配置管理界面。
+通过 ASP.NET Core 仪表板维护 PostgreSQL 中的业务配置。支持分页检索、编辑、逻辑删除、历史版本还原和按键缓存。NuGet 包名为 `SettingConfig`。
 
-[![NuGet](https://img.shields.io/badge/NuGet-1.5.0-green.svg)](https://www.nuget.org/packages/SettingConfig)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![.NET](https://img.shields.io/badge/.NET-6.0%20%7C%207.0%20%7C%208.0%20%7C%209.0%20%7C%2010.0-purple.svg)](https://dotnet.microsoft.com/download)
-
-## ✨ 特性
-
-- 🚀 **零依赖前端** - 完全使用原生 JavaScript 和现代 CSS，无第三方库依赖
-- 📱 **响应式设计** - 完美支持移动端和桌面端，自适应各种屏幕尺寸
-- 🎨 **现代化 UI** - 采用 Grid 和 Flexbox 布局，简洁美观的用户界面
-- 💾 **多数据库支持** - 内置 PostgreSQL 支持，可扩展其他数据库
-- 🔄 **版本控制** - 配置变更历史记录，支持版本回滚
-- 🚦 **访问控制** - 支持 Basic 认证和自定义授权策略
-- 💨 **智能缓存** - 内置内存缓存，可扩展分布式缓存
-- 📊 **可视化界面** - 直观的配置管理 Dashboard，支持搜索、筛选、编辑
-- 🔔 **业务回调** - 支持配置编辑前/后、删除前/后的业务回调处理
-
-## 📦 安装
-
-### 通过 NuGet 安装
+## 安装
 
 ```bash
-dotnet add package SettingConfig
+dotnet add package SettingConfig --version 1.5.0
 ```
 
-### 可选：Basic 认证支持
+## 注册与路由
 
-```bash
-dotnet add package Azrng.SettingConfig.BasicAuthorization
-```
-
-## 🚀 快速开始
-
-### 1️⃣ 配置服务
-
-在 `Program.cs` 中添加配置服务：
+在宿主配置中提供 `ConnectionStrings:pgsql`，再在 `Program.cs` 中注册。示例使用默认的本地访问策略。
 
 ```csharp
 using Azrng.SettingConfig;
 
 var builder = WebApplication.CreateBuilder(args);
-
-// 获取数据库连接字符串
-var conn = builder.Configuration.GetConnectionString("pgsql");
-
-// 添加 SettingConfig 服务
 builder.Services.AddSettingConfig(options =>
 {
-    // 数据库配置
-    options.DbConnectionString = conn;
-    options.DbSchema = "sample";  // 数据库 Schema
-
-    // 路由配置
-    options.RoutePrefix = "configDashboard";           // Dashboard 路由前缀
-    options.ApiRoutePrefix = "/api/configDashboard";   // API 路由前缀
-
-    // 可选：页面个性化
+    options.DbConnectionString = builder.Configuration.GetConnectionString("pgsql");
+    options.DbSchema = "setting";
+    options.RoutePrefix = "systemSetting";
+    options.ApiRoutePrefix = "/api/setting";
     options.PageTitle = "系统配置管理";
+    options.PageDescription = "业务配置";
+    options.ConfigCacheTime = 60;
 });
 
 var app = builder.Build();
-
-// 配置 Dashboard 中间件
 app.UseSettingDashboard();
-
+app.MapControllers();
 app.Run();
 ```
 
-### 2️⃣ 访问管理界面
+访问 `/systemSetting` 打开页面。`UseSettingDashboard()` 初始化存储并提供页面，`MapControllers()` 映射配置 API。宿主若使用统一结果包装器，请排除配置 API 前缀。
 
-启动项目后，访问默认地址：
+- 内置数据源使用独立的 PostgreSQL 连接。模式名使用字母、数字和下划线，以字母或下划线开头，按 UTF-8 编码最多 63 字节。
+- 首次启动、缺少历史表或更新旧触发器时，数据库账号需要相应的建表、索引、函数和触发器权限。已有数据会保留，历史操作人不会追溯修改。
+- 默认仅允许回环地址或远端地址与本地地址一致的请求。反向代理部署时应正确配置受信代理和转发头，另行设置明确的访问策略。
+- 可以设置 `options.Authorization` 为非空的 `IDashboardAuthorizationFilter` 集合。每个过滤器实现 `bool Authorize(DashboardContext context)`，通过 `context.GetHttpContext()` 读取请求。全部通过才允许访问页面和配置 API。宿主自己的业务控制器需要自行配置授权。
+- Basic 认证的 HTTPS 示例见 [扩展包说明](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig.BasicAuthorization/README.md)。
 
-```
-https://localhost:5001/configDashboard
-```
+## 业务代码读写
 
-### 3️⃣ 在代码中使用配置
-
-```csharp
-using Azrng.SettingConfig.Service;
-
-public class MyService
-{
-    private readonly IConfigExternalProvideService _configService;
-
-    public MyService(IConfigExternalProvideService configService)
-    {
-        _configService = configService;
-    }
-
-    public async Task ExampleAsync()
-    {
-        // 获取配置内容（字符串）
-        var content = await _configService.GetConfigContentAsync("my-config-key");
-
-        // 获取配置内容（反序列化对象）
-        var settings = await _configService.GetConfigAsync<MySettings>("my-config-key");
-    }
-}
-```
-
-## 🔔 业务回调（新功能）
-
-### 概述
-
-业务回调允许您在配置变更的关键节点插入自定义逻辑，例如：
-- 配置变更前的业务校验
-- 配置变更后清除应用缓存
-- 配置变更后发送通知
-- 配置删除后释放资源
-
-### 使用自定义回调
+在请求作用域内注入 `Azrng.SettingConfig.Service.IConfigExternalProvideService`。以下示例中的 `config` 为该服务，`AddSettingInfoDto` 位于 `Azrng.SettingConfig.Dto`。
 
 ```csharp
-using Azrng.SettingConfig;
-using Azrng.SettingConfig.Interface;
-using Azrng.SettingConfig.Dto;
-
-// 1. 实现自定义回调接口
-public class MyConnectInterface : IConnectInterface
+await config.AddIfNotExistsAsync(new List<AddSettingInfoDto>
 {
-    private readonly ILogger<MyConnectInterface> _logger;
-    private readonly IDistributedCache _cache;
-
-    public MyConnectInterface(ILogger<MyConnectInterface> logger, IDistributedCache cache)
-    {
-        _logger = logger;
-        _cache = cache;
-    }
-
-    // 编辑/删除前校验
-    public async Task<(bool IsOk, string ErrMsg)> ItemValidate(UpdateConfigDetailsRequest request)
-    {
-        // 自定义校验逻辑
-        if (request.Value.Length > 10000)
-        {
-            return (false, "配置值不能超过 10000 字符");
-        }
-
-        // 可以根据 key 进行特定校验
-        if (request.ConfigId == 0) // 假设这是删除操作
-        {
-            var key = await GetConfigKeyAsync(request.ConfigId);
-            if (key == "critical.config")
-            {
-                return (false, "关键配置不允许删除");
-            }
-        }
-
-        return (true, string.Empty);
-    }
-
-    // 编辑成功后回调
-    public async Task<(bool IsOk, string ErrMsg)> EditSuccessHandle(string key, string value)
-    {
-        try
-        {
-            // 清除应用缓存
-            await _cache.RemoveAsync($"app_config_{key}");
-
-            // 发送通知
-            _logger.LogInformation($"配置已更新: {key}");
-
-            // 刷新相关配置
-            await RefreshConfiguration(key);
-
-            return (true, string.Empty);
-        }
-        catch (Exception ex)
-        {
-            return (false, ex.Message);
-        }
-    }
-
-    // 删除成功后回调
-    public async Task<(bool IsOk, string ErrMsg)> DeleteSuccessHandle(string key, string value)
-    {
-        try
-        {
-            // 清除应用缓存
-            await _cache.RemoveAsync($"app_config_{key}");
-
-            // 记录删除日志
-            _logger.LogWarning($"配置已删除: {key}, 原值: {value}");
-
-            return (true, string.Empty);
-        }
-        catch (Exception ex)
-        {
-            return (false, ex.Message);
-        }
-    }
-
-    private async Task<string> GetConfigKeyAsync(int configId)
-    {
-        // 实现获取配置 key 的逻辑
-        return string.Empty;
-    }
-
-    private async Task RefreshConfiguration(string key)
-    {
-        // 实现刷新配置的逻辑
-    }
-}
-
-// 2. 注册时使用自定义回调
-builder.Services.AddSettingConfig<MyConnectInterface>(options =>
-{
-    options.DbConnectionString = conn;
-    options.DbSchema = "sample";
-    options.RoutePrefix = "configDashboard";
-    options.ApiRoutePrefix = "/api/configDashboard";
+    new() { Key = "feature.enabled", Name = "功能开关", Value = "true", Version = "v1" }
 });
+var enabled = await config.GetConfigAsync<bool>("feature.enabled");
+var optional = await config.GetConfigContentAsync("optional", throwError: false);
+await config.UpdateConfigContentAsync("feature.enabled", "false");
 ```
 
-### 使用默认回调（无需回调处理）
+- 配置缺失或内容为空白时默认抛出 `NotFoundException`。指定 `throwError: false` 时，单键读取返回 `null`，批量读取跳过该项，泛型读取返回 `default`。泛型反序列化失败时默认抛出 `ArgumentException`，关闭抛错时返回 `default`。
+- 新增时跳过重复键，至少插入一行才返回 `true`。逻辑删除后保留键，不能通过重复新增、编辑或历史还原重新启用。
+- 外部更新和管理页面的编辑、删除、还原均在写入成功后使旧缓存失效。默认使用进程内缓存，过期时间以分钟为单位。多实例部署需要共享同一个 `IDistributedCache`，不同业务库应使用独立的缓存命名空间。
 
-```csharp
-// 使用默认实现，所有回调都返回成功
-builder.Services.AddSettingConfig(options =>
-{
-    options.DbConnectionString = conn;
-    options.DbSchema = "sample";
-});
-```
+## 业务校验与扩展
 
-### 回调触发时机
+实现 `Azrng.SettingConfig.Interface.IConnectInterface`，将注册方法改为 `AddSettingConfig<MyConnectInterface>(...)`。回调仅应用于管理服务，直接调用外部读写服务不会触发这些回调。
 
-| 操作 | 编辑前回调 | 编辑成功后回调 | 删除成功后回调 |
-|------|----------|---------------|---------------|
-| **更新配置** | ✅ `ItemValidate` | ✅ `EditSuccessHandle` | - |
-| **删除配置** | ✅ `ItemValidate` | - | ✅ `DeleteSuccessHandle` |
-| **恢复配置** | - | ✅ `EditSuccessHandle` | - |
+| 管理操作 | 提交前 | 成功后 |
+| --- | --- | --- |
+| 编辑 | `ItemValidate` 接收拟保存的值和说明 | `EditSuccessHandle` |
+| 删除 | `ItemValidate` 接收当前配置的实际 ID、值和说明 | `DeleteSuccessHandle` |
+| 还原 | 无 | `EditSuccessHandle` |
 
-### 回调接口定义
+校验返回 `(false, "原因")` 会阻止操作。现有校验参数没有操作类型，不能通过 `ConfigId == 0` 判断删除。成功回调失败不会回滚已完成的写入。
 
-```csharp
-public interface IConnectInterface
-{
-    /// <summary>
-    /// 配置项业务校验（编辑/删除前回调）
-    /// 返回 (false, "错误信息") 将中断操作
-    /// </summary>
-    Task<(bool IsOk, string ErrMsg)> ItemValidate(UpdateConfigDetailsRequest request);
+其他数据库可实现 `IDataSourceProvider` 并按作用域注册，启动时调用 `InitAsync()`。内置 PostgreSQL 集成测试读取专用测试库连接串 `AZRNG_SETTINGCONFIG_PG_CONN`，未设置时跳过。测试会创建并释放独立的随机模式。
 
-    /// <summary>
-    /// 应用配置项更新成功后的业务处理
-    /// 用于清除缓存、发送通知等
-    /// </summary>
-    Task<(bool IsOk, string ErrMsg)> EditSuccessHandle(string key, string value);
+## 版本
 
-    /// <summary>
-    /// 应用配置项删除成功后的业务处理
-    /// 用于清除缓存、释放资源等
-    /// </summary>
-    Task<(bool IsOk, string ErrMsg)> DeleteSuccessHandle(string key, string value);
-}
-```
+1.5.0 增加业务回调与泛型注册。[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.SettingConfig/CHANGELOG.md)
 
-## 🔐 访问控制
-
-### 默认策略
-
-默认情况下，Dashboard 仅允许本地访问（127.0.0.1）。
-
-### Basic 认证
-
-安装 `Azrng.SettingConfig.BasicAuthorization` 包并配置：
-
-```csharp
-using Azrng.SettingConfig.BasicAuthorization;
-
-builder.Services.AddSettingConfig(options =>
-{
-    options.DbConnectionString = conn;
-    options.DbSchema = "sample";
-    options.RoutePrefix = "configDashboard";
-    options.ApiRoutePrefix = "/api/configDashboard";
-
-    // 配置 Basic 认证
-    options.Authorization = new[]
-    {
-        new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
-        {
-            RequireSsl = false,           // 是否要求 HTTPS
-            SslRedirect = false,          // 是否自动重定向到 HTTPS
-            LoginCaseSensitive = true,    // 用户名是否区分大小写
-            Users = new[]
-            {
-                new BasicAuthAuthorizationUser
-                {
-                    Login = "admin",
-                    PasswordClear = "your-password"  // 生产环境请使用加密密码
-                }
-            }
-        })
-    };
-});
-```
-
-### 自定义授权
-
-实现 `IDashboardAuthorizationFilter` 接口创建自定义授权策略：
-
-```csharp
-public class CustomAuthorizationFilter : IDashboardAuthorizationFilter
-{
-    public bool Authorize(DashboardFilterContext context)
-    {
-        // 自定义授权逻辑
-        var httpContext = context.HttpContext;
-        // 实现你的授权判断
-        return true;
-    }
-}
-```
-
-## 🎨 个性化配置
-
-### 页面配置
-
-```csharp
-options.PageTitle = "我的配置中心";        // 页面标题
-options.RoutePrefix = "admin/config";     // 路由前缀
-options.ApiRoutePrefix = "/api/config";   // API 路由前缀
-```
-
-### 数据库配置
-
-```csharp
-options.DbConnectionString = connectionString;  // 连接字符串
-options.DbSchema = "public";                     // Schema 名称
-```
-
-## 🔧 扩展开发
-
-### 自定义数据源
-
-实现 `IDataSourceProvider` 接口支持其他数据库：
-
-```csharp
-public class CustomDataSourceProvider : IDataSourceProvider
-{
-    public async Task InitializeAsync()
-    {
-        // 初始化数据库连接
-    }
-
-    public async Task<IEnumerable<ConfigItem>> GetConfigsAsync()
-    {
-        // 获取配置列表
-    }
-
-    // 实现其他接口方法...
-}
-```
-
-## 📝 版本更新记录
-
-### 1.5.0 (最新) - 🎉 业务回调版本
-- 🆕 **新功能**：业务回调支持
-  - ✅ 支持配置编辑/删除前的业务校验 (`ItemValidate`)
-  - ✅ 支持配置编辑成功后的回调处理 (`EditSuccessHandle`)
-  - ✅ 支持配置删除成功后的回调处理 (`DeleteSuccessHandle`)
-  - ✅ 支持配置恢复成功后的回调处理
-  - ✅ 支持泛型注册自定义回调接口 (`AddSettingConfig<T>`)
-  - ✅ 提供默认回调实现 (`DefaultConnectInterface`)
-- ✅ **缓存优化**：所有配置变更操作（更新、删除、恢复）统一先清除缓存
-- ✅ **代码质量**：启用可空引用类型，完善 XML 文档注释
-- ✅ **错误处理**：改进回调异常处理，确保回调失败不影响主流程
-
-### 1.4.0 - 🎉 重大优化版本
-- 🚀 **前端优化**: 移除所有外部依赖 (jQuery, Bootstrap, Bootstrap Table, Layer.js)
-- ✅ **后端优化**: 简化代码，提升可维护性
-- 🔒 **安全增强**: 修复所有 XSS 漏洞，添加完整的安全头
-- ⚡ **性能提升**: 资源大小减少 97%，加载时间减少 75%
-- 🚀 **重大改进**：完全重构前端，移除所有外部依赖
-- ✅ **性能优化**：资源大小减少 97% (500KB → 15KB)，加载时间减少 75%
-- 🔒 **安全增强**：修复所有 XSS 漏洞，添加完整的安全头
-- 🎨 **UI 重构**：采用现代化设计，响应式布局，更好的用户体验
-- 📱 **移动端优化**：完美支持各种屏幕尺寸
-- ✨ **功能增强**：改进搜索、分页、复制等功能
-- 🛠️ **技术升级**：使用原生 JavaScript，现代 CSS (Grid, Flexbox)
-
-### 1.3.1
-- 🆕 新增：支持完全离线使用，所有前端资源本地化
-- ✅ 优化：下载并本地化 Bootstrap、jQuery、Bootstrap Table 等依赖资源
-- ✅ 优化：添加 Bootstrap Icons 字体文件支持
-- ✅ 优化：内网环境无需外部网络连接即可正常使用
-
-### 1.3.0
-- 🆕 新增：支持 .NET 9.0
-- ✅ 优化：启用可空引用类型支持
-- ✅ 优化：改进包版本管理，使用浮动版本号
-- ✅ 优化：完善 `DashboardOptions` 的 XML 文档注释
-- ✅ 重构：移除注释代码，清理构造函数逻辑
-
-### 1.2.0
-- 支持 .NET 10
-
-### 1.1.0
-- 适配 Azrng.Core 1.2.1 的修改
-
-### 1.0.1
-- 支持通过调用 AddIfNotExistsAsync 接口初始化数据
-
-### 1.0.0
-- 增加了历史版本配置的复制
-- 增加 Basic 认证方案
-
-### 0.0.1
-- 基本的配置更新
+本分支尚未发布的修复涵盖管理 API 授权、缓存一致性、删除校验、筛选总数、初始化和页面数据绑定。以上用法说明包含这些修复。

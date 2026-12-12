@@ -146,15 +146,24 @@
             return div.innerHTML;
         }
 
-        /**
-         * 截断文本并添加标题属性
-         */
-        function truncateText(text, maxLength = 100) {
-            const escaped = escapeHtml(text);
-            if (escaped.length <= maxLength) {
-                return escaped;
+        // 配置内容只作为文本或属性值写入，避免 JSON 引号破坏页面或事件绑定。
+        function appendCell(row, value, truncate = false) {
+            const cell = row.insertCell();
+            const text = String(value ?? '');
+            cell.textContent = truncate && text.length > 100 ? text.slice(0, 100) + '...' : text;
+            if (truncate) {
+                cell.className = 'text-truncate';
+                cell.title = text;
             }
-            return `<span title="${escaped}">${escaped.substring(0, maxLength)}...</span>`;
+        }
+
+        function appendButton(cell, label, style, action) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-sm btn-' + style;
+            button.textContent = label;
+            button.addEventListener('click', action);
+            cell.append(button, ' ');
         }
 
         /**
@@ -283,20 +292,19 @@
                 return;
             }
 
-            tbody.innerHTML = rows.map(row => `
-                <tr>
-                    <td>${escapeHtml(row.key)}</td>
-                    <td>${escapeHtml(row.name)}</td>
-                    <td class="text-truncate" title="${escapeHtml(row.value)}">${truncateText(row.value)}</td>
-                    <td class="text-truncate" title="${escapeHtml(row.description)}">${truncateText(row.description)}</td>
-                    <td>${escapeHtml(String(row.version))}</td>
-                    <td>
-                        <button type="button" class="btn btn-sm btn-primary" onclick="showEditModal(${row.id})">编辑</button>
-                        <button type="button" class="btn btn-sm btn-info" onclick="showVersionModal('${escapeHtml(row.key)}')">历史</button>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="deleteConfig(${row.id})">删除</button>
-                    </td>
-                </tr>
-            `).join('');
+            tbody.replaceChildren();
+            for (const row of rows) {
+                const tr = tbody.insertRow();
+                appendCell(tr, row.key);
+                appendCell(tr, row.name);
+                appendCell(tr, row.value, true);
+                appendCell(tr, row.description, true);
+                appendCell(tr, row.version);
+                const actions = tr.insertCell();
+                appendButton(actions, '编辑', 'primary', () => showEditModal(row.id));
+                appendButton(actions, '历史', 'info', () => showVersionModal(row.key));
+                appendButton(actions, '删除', 'danger', () => deleteConfig(row.id));
+            }
         }
 
         /**
@@ -489,18 +497,17 @@
                 return;
             }
 
-            tbody.innerHTML = versions.map(row => `
-                <tr>
-                    <td>${escapeHtml(row.key)}</td>
-                    <td class="text-truncate" title="${escapeHtml(row.value)}">${truncateText(row.value)}</td>
-                    <td>${escapeHtml(String(row.version))}</td>
-                    <td>${escapeHtml(row.updateTimeStr || '')}</td>
-                    <td>
-                        <button type="button" class="btn btn-sm btn-primary" onclick="restoreConfig(${row.hisoryId})">还原</button>
-                        <button type="button" class="btn btn-sm btn-info" onclick="copyValue('${escapeHtml(row.value).replace(/'/g, "\\'")}')">复制</button>
-                    </td>
-                </tr>
-            `).join('');
+            tbody.replaceChildren();
+            for (const row of versions) {
+                const tr = tbody.insertRow();
+                appendCell(tr, row.key);
+                appendCell(tr, row.value, true);
+                appendCell(tr, row.version);
+                appendCell(tr, row.updateTimeStr);
+                const actions = tr.insertCell();
+                appendButton(actions, '还原', 'primary', () => restoreConfig(row.hisoryId));
+                appendButton(actions, '复制', 'info', () => copyValue(row.value));
+            }
         }
 
         /**

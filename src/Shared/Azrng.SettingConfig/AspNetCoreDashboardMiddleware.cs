@@ -1,4 +1,4 @@
-﻿using Azrng.SettingConfig.Dto;
+﻿using Azrng.SettingConfig.Attributes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -6,10 +6,9 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using System.Net;
+using System.Text.Encodings.Web;
 using System.Reflection;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Azrng.SettingConfig
 {
@@ -20,6 +19,7 @@ namespace Azrng.SettingConfig
     {
         private const string _embeddedFileNamespace = "Azrng.SettingConfig.wwwroot";
         private readonly StaticFileMiddleware _staticFileMiddleware;
+        private readonly string _pagePath;
         private readonly DashboardOptions _dashboardOptions;
         private readonly ManifestResourceService _manifestResourceService;
 
@@ -30,6 +30,7 @@ namespace Azrng.SettingConfig
                                              ManifestResourceService manifestResourceService)
         {
             _dashboardOptions = options.Value;
+            _pagePath = ("/" + _dashboardOptions.RoutePrefix.Trim('/')).TrimEnd('/');
             _staticFileMiddleware = CreateStaticFileMiddleware(next, hostingEnv, loggerFactory);
             _manifestResourceService = manifestResourceService;
         }
@@ -41,9 +42,9 @@ namespace Azrng.SettingConfig
 
             // 如果请求方法为GET，并且路径匹配指定的RoutePrefix（带有或不带尾部斜杠），则重定向到index.html页面
             if (httpMethod == "GET" &&
-                Regex.IsMatch(path, $"^/?{Regex.Escape(_dashboardOptions.RoutePrefix)}/?$", RegexOptions.IgnoreCase))
+                (path.Equals(_pagePath, StringComparison.OrdinalIgnoreCase) || path.Equals(_pagePath + "/", StringComparison.OrdinalIgnoreCase)))
             {
-                // Use relative redirect to support proxy environments
+                // 保留反向代理添加的路径前缀。
                 var relativeIndexUrl = string.IsNullOrEmpty(path) || path.EndsWith("/")
                     ? "index.html"
                     : $"{path.Split('/').Last()}/index.html";
@@ -53,20 +54,12 @@ namespace Azrng.SettingConfig
             }
 
             // 如果请求方法为GET，并且路径以指定前缀和index.html结尾，则根据授权过滤器对请求进行授权
-            if (httpMethod == "GET" && Regex.IsMatch(path,
-                    $"^/{Regex.Escape(_dashboardOptions.RoutePrefix)}/?index.html$", RegexOptions.IgnoreCase))
+            if (httpMethod == "GET" && path.Equals(_pagePath + "/index.html", StringComparison.OrdinalIgnoreCase))
             {
-                var context = new AspNetCoreDashboardContext(_dashboardOptions, httpContext);
-                foreach (var filter in _dashboardOptions.Authorization)
-                {
-                    if (!filter.Authorize(context))
-                    {
-                        SetResponseStatusCode(httpContext, GetUnauthorizedStatusCode(httpContext));
-                        return;
-                    }
-                }
+                if (!DashboardAuthorizationAttribute.Authorize(httpContext, _dashboardOptions))
+                    return;
 
-                await RespondWithIndexHtml(httpContext.Response);
+                await RespondWithIndexHtml(httpContext.Response, httpContext.Request.PathBase);
                 return;
             }
 
@@ -89,10 +82,7 @@ namespace Azrng.SettingConfig
             var staticFileOptions = new StaticFileOptions
             {
                 //根据_dashboardOptions.RoutePrefix的值来确定静态文件的请求路径
-                RequestPath =
-                    string.IsNullOrEmpty(_dashboardOptions.RoutePrefix)
-                        ? string.Empty
-                        : $"/{_dashboardOptions.RoutePrefix}",
+                RequestPath = _pagePath,
                 //使用EmbeddedFileProvider来提供静态文件，它从指定的程序集（typeof(DashboardOptions).GetTypeInfo().Assembly）和命名空间（_embeddedFileNamespace）中获取静态文件
                 FileProvider = new EmbeddedFileProvider(typeof(DashboardOptions).GetTypeInfo().Assembly,
                     _embeddedFileNamespace),
@@ -116,7 +106,7 @@ namespace Azrng.SettingConfig
         /// 响应Html内容
         /// </summary>
         /// <param name="response"></param>
-        private async Task RespondWithIndexHtml(HttpResponse response)
+        private async Task RespondWithIndexHtml(HttpResponse response, PathString pathBase)
         {
             response.StatusCode = 200;
             response.ContentType = "text/html;charset=utf-8";
@@ -126,9 +116,9 @@ namespace Azrng.SettingConfig
 
             // 获取或者设置用于检索setting-ui页面的stream函数
             var bytes = await _manifestResourceService.GetManifestResource();
-            // Inject arguments before writing to response
+            // 按 HTML 和脚本上下文分别编码占位符。
             var htmlBuilder = new StringBuilder(Encoding.UTF8.GetString(bytes));
-            foreach (var entry in GetIndexArguments())
+            foreach (var entry in GetIndexArguments(pathBase))
             {
                 htmlBuilder.Replace(entry.Key, entry.Value);
             }
@@ -145,7 +135,7 @@ namespace Azrng.SettingConfig
             // Content-Security-Policy - 简化配置，仅保留基础防护
             response.Headers["Content-Security-Policy"] =
                 "default-src 'self'; " +
-                "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+                "script-src 'self' 'unsafe-inline'; " +
                 "style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' data:; " +
                 "connect-src 'self' ws: wss:;";
@@ -157,32 +147,15 @@ namespace Azrng.SettingConfig
             response.Headers["X-Frame-Options"] = "SAMEORIGIN";
         }
 
-        private IDictionary<string, string> GetIndexArguments()
+        private IDictionary<string, string> GetIndexArguments(PathString pathBase)
         {
             return new Dictionary<string, string>()
             {
-                { "%(PageTitle)%", _dashboardOptions.PageTitle },
-                { "%(PageDescription)%", _dashboardOptions.PageDescription },
-                { "%(BaseUrl)%", _dashboardOptions.ApiRoutePrefix },
-                // { "%(ConfigObject)", JsonSerializer.Serialize(_options.ConfigObject, _jsonSerializerOptions) },
-                // { "%(OAuthConfigObject)", JsonSerializer.Serialize(_options.OAuthConfigObject, _jsonSerializerOptions) },
-                // { "%(Interceptors)", JsonSerializer.Serialize(_options.Interceptors) },
+                { "%(PageTitle)%", HtmlEncoder.Default.Encode(_dashboardOptions.PageTitle) },
+                { "%(PageDescription)%", HtmlEncoder.Default.Encode(_dashboardOptions.PageDescription) },
+                { "%(BaseUrl)%", JavaScriptEncoder.Default.Encode(
+                    pathBase + "/" + _dashboardOptions.ApiRoutePrefix.Trim('/')) },
             };
-        }
-
-        private static void SetResponseStatusCode(HttpContext httpContext, int statusCode)
-        {
-            if (!httpContext.Response.HasStarted)
-            {
-                httpContext.Response.StatusCode = statusCode;
-            }
-        }
-
-        private static int GetUnauthorizedStatusCode(HttpContext httpContext)
-        {
-            // 当使用自定义授权过滤器时，返回 401 Unauthorized
-            // 如果需要区分 401 和 403，可以在过滤器中设置状态码
-            return (int)HttpStatusCode.Unauthorized;
         }
     }
 }

@@ -10,6 +10,7 @@ namespace Azrng.SettingConfig.Controller;
 /// </summary>
 [ApiController]
 [SettingMatchRoute]
+[DashboardAuthorization]
 public class SystemSettingController : ControllerBase
 {
     private readonly IConfigSettingService _configSettingService;

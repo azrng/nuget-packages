@@ -5,6 +5,9 @@ using Azrng.SettingConfig;
 using Azrng.SettingConfig.BasicAuthorization;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Moq;
 using Xunit;
 
 namespace Azrng.SettingConfig.BasicAuthorization.Test;
@@ -138,6 +141,24 @@ public class BasicAuthAuthorizationFilterTests
         var authorized = filter.Authorize(dashboardContext);
 
         authorized.Should().BeTrue();
+    }
+
+    [Fact]
+    public void RedirectPreservesPathBaseAndQueryAndUsesHostLogger()
+    {
+        var logger = new Mock<ILogger<BasicAuthAuthorizationFilter>>();
+        using var services = new ServiceCollection().AddSingleton(logger.Object).BuildServiceProvider();
+        var http = new DefaultHttpContext { RequestServices = services };
+        http.Request.Scheme = "http";
+        http.Request.Host = new HostString("example.com", 8080);
+        http.Request.PathBase = "/prefix";
+        http.Request.Path = "/setting/index.html";
+        http.Request.QueryString = new QueryString("?tab=1");
+
+        var filter = new BasicAuthAuthorizationFilter();
+        Assert.False(filter.Authorize(CreateDashboardContext(http)));
+        Assert.Equal("https://example.com:443/prefix/setting/index.html?tab=1", http.Response.Headers.Location.ToString());
+        Assert.Contains(logger.Invocations, call => call.Method.Name == "Log");
     }
 
     private static DashboardContext CreateDashboardContext(HttpContext httpContext)

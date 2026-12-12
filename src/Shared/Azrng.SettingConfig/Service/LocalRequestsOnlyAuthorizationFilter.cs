@@ -7,7 +7,7 @@ namespace Azrng.SettingConfig.Service
     /// </summary>
     internal class LocalRequestsOnlyAuthorizationFilter : IDashboardAuthorizationFilter
     {
-        public bool Authorize(DashboardContext context)
+        public bool Authorize([System.Diagnostics.CodeAnalysis.NotNull] DashboardContext context)
         {
             // 如果无法获取远程 IP 地址，拒绝访问
             if (string.IsNullOrEmpty(context.Request.RemoteIpAddress))

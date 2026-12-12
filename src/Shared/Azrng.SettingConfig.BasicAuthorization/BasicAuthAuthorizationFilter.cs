@@ -1,6 +1,8 @@
 ﻿using Azrng.SettingConfig.Service;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Http.Headers;
 using System.Text;
 
@@ -9,13 +11,9 @@ namespace Azrng.SettingConfig.BasicAuthorization;
 /// <summary>
 /// SettingConfig 配置中心的 Basic 认证授权过滤器
 /// </summary>
-/// <remarks>
-/// 如果与其他安全中间件（如 OWIN 安全）一起使用，请确保在配置其他安全中间件之前配置 SettingConfig
-/// </remarks>
 public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
 {
     private const int UnauthorizedStatusCode = 401;
-    private const int MovedPermanentlyStatusCode = 301;
     private const int DefaultHttpsPort = 443;
     private const string WwwAuthenticateHeader = "WWW-Authenticate";
     private const string BasicRealm = "Basic realm=\"SettingConfig Dashboard\"";
@@ -55,6 +53,9 @@ public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
         _logger = logger;
     }
 
+    private ILogger<BasicAuthAuthorizationFilter>? GetLogger(HttpContext context) =>
+        _logger ?? context.RequestServices?.GetService<ILogger<BasicAuthAuthorizationFilter>>();
+
     /// <summary>
     /// 发送 401 未授权挑战响应
     /// </summary>
@@ -67,14 +68,15 @@ public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
         context.Response.Headers.Append(WwwAuthenticateHeader, BasicRealm);
 
         // 记录失败的认证尝试
-        if (_logger != null && _logger.IsEnabled(LogLevel.Warning))
+        var logger = GetLogger(context);
+        if (logger?.IsEnabled(LogLevel.Warning) == true)
         {
             var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "未知";
-            _logger.LogWarning(
+            logger.LogWarning(
                 "认证失败: {Reason}, IP: {RemoteIP}, User-Agent: {UserAgent}",
                 reason,
                 remoteIp,
-                context.Request.Headers["UserAgent"].ToString());
+                context.Request.Headers["User-Agent"].ToString());
         }
 
         return false;
@@ -85,7 +87,7 @@ public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
     /// </summary>
     /// <param name="dashboardContext">Dashboard 上下文</param>
     /// <returns>授权成功返回 true，否则返回 false</returns>
-    public bool Authorize(DashboardContext dashboardContext)
+    public bool Authorize([NotNull] DashboardContext dashboardContext)
     {
         var context = dashboardContext.GetHttpContext();
         var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "未知";
@@ -95,14 +97,16 @@ public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
         {
             var redirectUri = new UriBuilder(
                 HttpsScheme,
-                context.Request.Host.ToString(),
+                context.Request.Host.Host,
                 DefaultHttpsPort,
-                context.Request.Path)
-                .ToString();
+                context.Request.PathBase.Add(context.Request.Path).Value)
+            {
+                Query = context.Request.QueryString.Value
+            }.ToString();
 
             context.Response.Redirect(redirectUri, permanent: true);
 
-            _logger?.LogInformation(
+            GetLogger(context)?.LogInformation(
                 "SSL 重定向: 从 {Scheme} 重定向到 HTTPS, IP: {RemoteIP}",
                 context.Request.Scheme,
                 remoteIp);
@@ -158,16 +162,14 @@ public class BasicAuthAuthorizationFilter : IDashboardAuthorizationFilter
         }
 
         // 验证用户凭据
-        var isValidUser = _options.Users.Any(user => user.Validate(login, password, _options.LoginCaseSensitive));
+        var user = _options.Users.FirstOrDefault(user => user.Validate(login, password, _options.LoginCaseSensitive));
 
-        if (isValidUser)
-        {
-            _logger?.LogInformation("认证成功: 用户名 {Login}, IP: {RemoteIP}", login, remoteIp);
-            return true;
-        }
-        else
-        {
-            return Challenge(context, $"用户名或密码错误（尝试的用户名: {login}）");
-        }
+        if (user == null)
+            return Challenge(context, "用户名或密码错误");
+
+        // 仅记录已验证的配置中心账号，不改变宿主身份或其他授权策略的判断。
+        context.Items[typeof(DashboardContext)] = user.Login;
+        GetLogger(context)?.LogInformation("认证成功: 用户名 {Login}, IP: {RemoteIP}", user.Login, remoteIp);
+        return true;
     }
 }

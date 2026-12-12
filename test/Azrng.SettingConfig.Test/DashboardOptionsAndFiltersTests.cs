@@ -72,6 +72,15 @@ public class DashboardOptionsAndFiltersTests
         filter.Authorize(differentAddressContext).Should().BeFalse();
     }
 
+    [Fact]
+    public void ParamVerify_RejectsMissingFiltersAndInvalidSchema()
+    {
+        var options = TestInfrastructure.CreateOptions(x => x.Authorization = []);
+        Assert.Throws<ArgumentException>("Authorization", options.ParamVerify);
+        options = TestInfrastructure.CreateOptions(x => x.DbSchema = "two names");
+        Assert.Throws<ArgumentException>("DbSchema", options.ParamVerify);
+    }
+
     private static DashboardContext CreateDashboardContext(string remoteIp, string? localIp)
     {
         var httpContext = new DefaultHttpContext();

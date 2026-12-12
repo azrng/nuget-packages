@@ -1,4 +1,8 @@
 using System.Data;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Azrng.SettingConfig.Dto;
 using Azrng.SettingConfig.Interface;
 using Azrng.SettingConfig.Service;
@@ -38,7 +42,6 @@ public class ServiceRegistrationTests
         var configSettingService = scope.ServiceProvider.GetRequiredService<IConfigSettingService>();
         var externalProvideService = scope.ServiceProvider.GetRequiredService<IConfigExternalProvideService>();
         var distributedCache = provider.GetRequiredService<IDistributedCache>();
-        var routeAttribute = new Attributes.SettingMatchRouteAttribute();
 
         options.ApiRoutePrefix.Should().Be("/api/custom-setting/");
         options.PageTitle.Should().Be("Custom Title");
@@ -48,7 +51,6 @@ public class ServiceRegistrationTests
         configSettingService.GetType().Name.Should().Be("ConfigSettingService");
         externalProvideService.GetType().Name.Should().Be("ConfigExternalProvideService");
         distributedCache.Should().NotBeNull();
-        routeAttribute.Template.Should().Be("/api/custom-setting");
     }
 
     [Fact]
@@ -69,5 +71,44 @@ public class ServiceRegistrationTests
         validate.Should().Be((true, string.Empty));
         edit.Should().Be((true, string.Empty));
         delete.Should().Be((true, string.Empty));
+    }
+
+    [Fact]
+    public async Task SeparateHostsUseTheirOwnRoutesAndConfigureOnce()
+    {
+        var calls = 0;
+        WebApplication CreateHost(string route)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseTestServer();
+            builder.Services.AddSettingConfig(options =>
+            {
+                calls++;
+                options.DbConnectionString = "Host=unused";
+                options.ApiRoutePrefix = route;
+            });
+            builder.Services.AddSingleton<IDataSourceProvider>(new FakeDataSourceProvider());
+            return builder.Build();
+        }
+
+        await using var first = CreateHost("/api/first/");
+        await using var second = CreateHost("/api/second");
+        foreach (var app in new[] { first, second })
+        {
+            app.UseSettingDashboard();
+            app.MapControllers();
+            await app.StartAsync();
+            var prefix = app.Services.GetRequiredService<IOptions<DashboardOptions>>().Value.ApiRoutePrefix.Trim('/');
+            var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>();
+            routes.Should().HaveCount(6);
+            foreach (var endpoint in routes)
+                endpoint.RoutePattern.RawText.Should().StartWith(prefix + "/");
+
+            // TestServer 未设置远程地址，默认本地策略应拒绝页面和 API。
+            using var client = app.GetTestClient();
+            (await client.GetAsync("/systemSetting/index.html")).StatusCode.Should().Be(System.Net.HttpStatusCode.Unauthorized);
+            (await client.GetAsync("/" + prefix + "/page")).StatusCode.Should().Be(System.Net.HttpStatusCode.Unauthorized);
+        }
+        calls.Should().Be(2);
     }
 }

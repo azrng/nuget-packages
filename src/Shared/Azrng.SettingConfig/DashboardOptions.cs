@@ -76,6 +76,17 @@ public class DashboardOptions
             throw new ArgumentNullException(nameof(DbSchema), "数据库 Schema 不能为空");
         }
 
+        if (System.Text.Encoding.UTF8.GetByteCount(DbSchema) > 63 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(DbSchema, @"\A[\p{L}_][\p{L}0-9_]*\z"))
+            throw new ArgumentException("数据库 Schema 应为长度不超过 63 字节的字母、数字或下划线，且不能以数字开头", nameof(DbSchema));
+
+        if (string.IsNullOrWhiteSpace(ApiRoutePrefix) || ApiRoutePrefix.Trim('/').Length == 0)
+            throw new ArgumentException("请指定配置 API 的路由前缀", nameof(ApiRoutePrefix));
+
+        Authorization = Authorization?.ToArray();
+        if (Authorization == null || !Authorization.Any() || Authorization.Any(filter => filter == null))
+            throw new ArgumentException("至少需要一个有效授权过滤器", nameof(Authorization));
+
         if (string.IsNullOrWhiteSpace(PageTitle))
         {
             throw new ArgumentNullException(nameof(PageTitle), "页面标题不能为空");

@@ -8,7 +8,7 @@ namespace Azrng.SettingConfig.Service
         /// 根据key查询配置
         /// </summary>
         /// <param name="configKey"></param>
-        /// <param name="throwError"></param>
+        /// <param name="throwError">配置不存在时是否抛出 NotFoundException；关闭时缺失项返回 null。</param>
         /// <returns></returns>
         Task<string> GetConfigContentAsync(string configKey, bool throwError = true);
 
@@ -16,7 +16,7 @@ namespace Azrng.SettingConfig.Service
         /// 根据key查询配置
         /// </summary>
         /// <param name="configKeys"></param>
-        /// <param name="throwError"></param>
+        /// <param name="throwError">配置不存在时是否抛出 NotFoundException；关闭时跳过缺失项。</param>
         /// <returns></returns>
         Task<List<GetConfigKeyAndValueDto>> GetConfigContentAsync(IEnumerable<string> configKeys,
             bool throwError = true);
@@ -25,7 +25,7 @@ namespace Azrng.SettingConfig.Service
         /// 根据key查询配置
         /// </summary>
         /// <param name="crConfigKey"></param>
-        /// <param name="throwError"></param>
+        /// <param name="throwError">配置不存在时是否抛出 NotFoundException；关闭时配置缺失或解析失败返回 default。</param>
         /// <typeparam name="T"></typeparam>
         /// <returns></returns>
         Task<T> GetConfigAsync<T>(string crConfigKey, bool throwError = true);

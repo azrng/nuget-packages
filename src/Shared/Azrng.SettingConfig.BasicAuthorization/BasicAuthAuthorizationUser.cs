@@ -97,7 +97,7 @@ public class BasicAuthAuthorizationUser
             return false;
 
         var comparison = loginCaseSensitive
-            ? StringComparison.CurrentCulture
+            ? StringComparison.Ordinal
             : StringComparison.OrdinalIgnoreCase;
 
         if (login.Equals(Login, comparison))

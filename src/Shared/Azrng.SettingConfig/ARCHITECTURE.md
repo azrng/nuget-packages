@@ -61,23 +61,7 @@
 
 ### 3.1 配置与启动 (ServiceCollectionExtensions.cs)
 
-**职责**: 服务注册与依赖注入配置
-
-```csharp
-// 核心注册逻辑
-services.AddScoped<IDbConnection>(_ => new NpgsqlConnection(setting.DbConnectionString));
-services.AddScoped<IDapperRepository, DapperRepository>();
-services.AddScoped<IDataSourceProvider, PgsqlDataSourceProvider>();
-services.AddScoped<IConfigSettingService, ConfigSettingService>();
-services.AddScoped<IConfigExternalProvideService, ConfigExternalProvideService>();
-services.AddSingleton<ManifestResourceService>();
-services.AddDistributedMemoryCache();
-```
-
-**关键点**:
-- 使用 `ApplicationPart` 集成控制器到宿主应用
-- 配置参数验证（`ParamVerify()`）
-- 支持自定义授权过滤器注入
+注册时执行一次配置委托并验证参数。使用 MVC 的 ApplicationPart 加载控制器，用每个宿主独立的应用模型约定设置路由。配置库通过作用域内的 `SettingDatabase` 管理 PostgreSQL 连接和 Dapper 仓储，不替换宿主已有的数据库连接。
 
 ---
 
@@ -86,7 +70,7 @@ services.AddDistributedMemoryCache();
 **职责**: 处理前端 UI 请求与静态资源
 
 **工作流程**:
-1. **路由匹配**: 正则匹配 `RoutePrefix` 路径
+1. **路由匹配**: 按路径匹配 `RoutePrefix` 路径
 2. **授权验证**: 遍历 `Authorization` 过滤器链
 3. **资源注入**: 动态替换 HTML 中的占位符（如 `%(PageTitle)%`）
 4. **静态文件**: 使用 `EmbeddedFileProvider` 提供嵌入式资源
@@ -158,43 +142,7 @@ EXECUTE PROCEDURE func_addSystemConfigFlow()
 
 #### 3.4.1 ConfigExternalProvideService
 
-**对外提供配置查询服务**，核心流程：
-
-```
-GetConfigAsync<T>("key")
-    ↓
-检查缓存 (Cache Key: "setting_config:key")
-    ↓
-缓存命中 → 返回
-    ↓
-缓存未命中 → 查询数据库
-    ↓
-写入缓存 (过期时间: ConfigCacheTime 分钟)
-    ↓
-JSON 反序列化 → 返回强类型对象
-```
-
-**关键代码**:
-```csharp
-public async Task<string> GetConfigContentAsync(string configKey, bool throwError = true)
-{
-    var key = SettingConfigConst.ConfigPrefix + configKey;
-    var crConfigContent = await _cache.GetStringAsync(key);
-    if (crConfigContent != null)
-        return crConfigContent;
-
-    var crConfig = await _dataSourceProvider.GetConfigValueAsync(configKey);
-    if (crConfig.IsNullOrWhiteSpace())
-    {
-        _logger.LogError("根据当前key{Key}没有查询到配置信息", key);
-        return null;
-    }
-
-    await _cache.SetStringAsync(key, crConfig,
-        new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(_config.ConfigCacheTime) });
-    return crConfig;
-}
-```
+按模式和配置键取得当前缓存代号，然后读取对应的配置值。未命中时用查询前取得的代号回填。写入成功后使旧代号失效，因此较早启动的慢查询无法覆盖新代号下的配置。跨进程失效需要共享缓存。配置缺失的返回规则见 README。
 
 #### 3.4.2 ConfigSettingService
 
@@ -202,8 +150,8 @@ public async Task<string> GetConfigContentAsync(string configKey, bool throwErro
 
 - 分页列表查询
 - 配置详情获取
-- 配置更新（清除缓存 + 更新数据库）
-- 配置删除（逻辑删除 + 清除缓存）
+- 配置更新（业务校验、写入数据库、使缓存失效）
+- 配置删除（业务校验、逻辑删除、使缓存失效）
 - 版本历史查询与回滚
 
 ---
@@ -221,7 +169,7 @@ RESTful API 端点：
 | DELETE | `/{configId}` | 删除配置 |
 | PUT | `/restore/{historyId}` | 还原历史版本 |
 
-**路由匹配**: 使用 `[SettingMatchRoute]` 特性动态匹配 `ApiRoutePrefix`
+`[SettingMatchRoute]` 提供默认模板，注册时配置的 MVC 约定应用各宿主的 `ApiRoutePrefix`。控制器的授权过滤器和页面中间件共用授权判断。
 
 ---
 
@@ -246,7 +194,7 @@ options.Authorization = new IDashboardAuthorizationFilter[]
 {
     new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
     {
-        Users = new[] { new BasicAuthAuthorizationUser { Login = "admin", PasswordClear = "123456" } }
+        Users = new[] { new BasicAuthAuthorizationUser { Login = "admin", PasswordClear = adminPassword } }
     })
 };
 ```
@@ -261,7 +209,7 @@ options.Authorization = new IDashboardAuthorizationFilter[]
 业务代码调用
 IConfigExternalProvideService.GetConfigAsync<T>("key")
     ↓
-检查缓存 (setting_config:key)
+读取缓存代号及对应值
     ↓
 [缓存命中]
     ↓
@@ -286,11 +234,11 @@ SystemSettingController.UpdateConfigDetailsAsync()
     ↓
 ConfigSettingService.UpdateConfigDetailsAsync()
     ↓
-获取配置 Key → 清除缓存
+获取配置键 → 执行编辑前校验
     ↓
 更新数据库 (UPDATE system_config)
     ↓
-[触发器自动记录历史]
+触发器记录旧值和本次操作人 → 使缓存失效 → 执行成功回调
     ↓
 返回操作结果
 ```
@@ -319,9 +267,9 @@ PUT /api/configDashboard/restore/{historyId}
 ### 5.1 缓存设计
 
 - **接口**: `IDistributedCache`（支持内存缓存和 Redis）
-- **Key 格式**: `setting_config:{configKey}`
+- 按模式和配置键定位代号，值按代号存储，失效后的旧值按原过期时间回收
 - **过期时间**: `ConfigCacheTime` 分钟（默认 60 分钟）
-- **失效时机**: 配置更新/删除时主动清除
+- **失效时机**: 更新、删除和还原写入成功后移除缓存代号
 
 ### 5.2 扩展 Redis 缓存
 
@@ -391,13 +339,11 @@ services.AddSingleton<IDistributedCache, CustomCacheProvider>();
 ```
 Azrng.SettingConfig/
 ├── Attributes/                    # 特性
+│   ├── DashboardAuthorizationAttribute.cs
 │   └── SettingMatchRouteAttribute.cs
 ├── Controller/                    # 控制器
 │   └── SystemSettingController.cs
 ├── Dto/                          # 数据传输对象
-├── Repository/                   # 数据访问层
-│   ├── IDapperRepository.cs
-│   └── DapperRepository.cs
 ├── Service/                      # 服务层
 │   ├── IConfigExternalProvideService.cs
 │   ├── ConfigExternalProvideService.cs
