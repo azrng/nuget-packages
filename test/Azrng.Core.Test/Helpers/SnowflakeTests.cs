@@ -155,7 +155,7 @@ public class SnowflakeTests
     [Fact]
     public void NewId_WithSpecifiedTime_ShouldUseAllSequenceValuesWithoutDuplicates()
     {
-        var time = new DateTime(2024, 1, 1, 0, 0, 0, 123, DateTimeKind.Utc);
+        var time = new DateTime(2024, 1, 2, 0, 0, 0, 123, DateTimeKind.Utc);
 
         var ids = Enumerable.Range(0, 1 << 12)
             .AsParallel()
@@ -170,6 +170,65 @@ public class SnowflakeTests
             workerId.Should().Be(ConfiguredWorkerId);
             sequence.Should().BeInRange(0, 4095);
         }
+    }
+
+    [Fact]
+    public void NewId_ShouldNotReuseSequenceAfterInterleavedTimestamps()
+    {
+        var time = new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var first = Snowflake.NewId(time);
+        for (var i = 0; i < 4095; i++)
+            Snowflake.NewId(time.AddMilliseconds(1));
+
+        Assert.NotEqual(first, Snowflake.NewId(time));
+    }
+
+    [Fact]
+    public void NewId_ShouldAdvanceAndSkipPreviouslyAllocatedSlots()
+    {
+        var start = new DateTime(2022, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var adjacent = Snowflake.NewId(start.AddMilliseconds(1));
+        var ids = Enumerable.Range(0, 8193).AsParallel().Select(_ => Snowflake.NewId(start)).ToArray();
+
+        Assert.Equal(ids.Length, ids.Distinct().Count());
+        Assert.DoesNotContain(adjacent, ids);
+        var timestamps = ids.Select(id =>
+        {
+            Assert.True(Snowflake.TryParse(id, out var time, out var worker, out _));
+            Assert.Equal(ConfiguredWorkerId, worker);
+            return time;
+        }).ToArray();
+        Assert.Equal(4096, timestamps.Count(t => t == start));
+        Assert.Equal(4095, timestamps.Count(t => t == start.AddMilliseconds(1)));
+        Assert.Equal(2, timestamps.Count(t => t == start.AddMilliseconds(2)));
+        Assert.DoesNotContain(Snowflake.NewId(start.AddMilliseconds(2)), ids);
+    }
+
+    [Fact]
+    public void NewId_ShouldNotReuseRealtimeSlots()
+    {
+        var realtime = Snowflake.NewId();
+        Assert.True(Snowflake.TryParse(realtime, out var time, out _, out _));
+        var ids = Enumerable.Range(0, 4096).Select(_ => Snowflake.NewId(time)).ToArray();
+        Assert.DoesNotContain(realtime, ids);
+        Assert.DoesNotContain(Snowflake.NewId(), ids);
+    }
+
+    [Fact]
+    public void NewId_ShouldRejectReservedZeroTimestamp()
+    {
+        var epoch = new DateTime(2018, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Snowflake.NewId(epoch));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Snowflake.NewId(epoch.AddTicks(9999)));
+    }
+
+    [Fact]
+    public void NewId_ShouldNeverWrapPastMaximumTimestamp()
+    {
+        var last = new DateTime(2018, 3, 15, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds((1L << 41) - 1);
+        for (var i = 0; i < 4096; i++)
+            Assert.True(Snowflake.TryParse(Snowflake.NewId(last), out _, out _, out _));
+        Assert.Throws<InvalidOperationException>(() => Snowflake.NewId(last));
     }
 
     [Fact]

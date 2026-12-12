@@ -4,13 +4,23 @@ using Xunit;
 
 namespace Azrng.Core.Test.Helpers;
 
-public class ConsoleHelperTests
+[Collection("控制台输入输出")]
+public class ConsoleHelperTests : IDisposable
 {
+    private readonly TextReader _input = Console.In;
+    private readonly TextWriter _output = Console.Out;
     private readonly StringWriter _stringWriter = new();
 
     public ConsoleHelperTests()
     {
         Console.SetOut(_stringWriter);
+    }
+
+    public void Dispose()
+    {
+        Console.SetIn(_input);
+        Console.SetOut(_output);
+        _stringWriter.Dispose();
     }
 
     [Fact]

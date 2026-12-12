@@ -24,13 +24,13 @@
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.Core
+Install-Package Azrng.Core -Version 2.2.0
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.Core
+dotnet add package Azrng.Core --version 2.2.0
 ```
 
 ## 🚀 快速开始
@@ -554,35 +554,37 @@ string GetPropertyName<T, TProperty>(Expression<Func<T, TProperty>> expression) 
 ### 帮助类
 
 #### LocalLogHelper
+
+在首次调用日志方法前设置全局选项。默认写入应用目录下的 `logs/yyyyMMdd.log`，以记录时的本地日期分文件。
+
 ```csharp
-// 同步方法
-void LogInformation(string message)                              // 记录信息日志
-void LogWarning(string message)                                  // 记录警告日志
-void LogError(string message)                                    // 记录错误日志
-
-// 异步方法
-Task WriteMyLogsAsync(string level, string message)              // 异步记录日志
-Task FlushAsync()                                                // 立即写入当前队列中的日志
-
-// 配置
-CoreGlobalConfig.MinimumLevel = LogLevel.Warning;                // 设置最小日志级别
-CoreGlobalConfig.LogRetentionDays = 7;                          // 日志保留天数（默认7天）
-```
-
-**使用示例：**
-```csharp
-// 基本使用
-LocalLogHelper.LogInformation("这是一条信息日志");
-LocalLogHelper.LogWarning("这是一条警告日志");
-LocalLogHelper.LogError("这是一条错误日志");
-
-// 异步使用
-await LocalLogHelper.WriteMyLogsAsync("Info", "这是一条测试日志");
-await LocalLogHelper.FlushAsync();
-
-// 配置日志级别（只输出Warning及以上级别）
 CoreGlobalConfig.MinimumLevel = LogLevel.Warning;
+CoreGlobalConfig.IsClearLocalLog = true;
+CoreGlobalConfig.CleanupInterval = 7;
+CoreGlobalConfig.LogRetentionDays = 7;
+
+LocalLogHelper.LogWarning("任务即将结束");
+await LocalLogHelper.WriteMyLogsAsync("Import", "导入完成");
+await LocalLogHelper.FlushAsync();
 ```
+
+- `LogXxx` 与 `LogXxxAsync` 都先判断级别。自定义分类的 `WriteMyLogs` 和 `WriteMyLogsAsync` 不使用级别过滤。日志方法完成只表示已尝试入队。
+- 队列最多容纳 10000 条，满时丢弃新记录，下次成功写入时汇总丢弃数量。后台每 5 秒或积压达到 1000 条时处理，每批最多 500 条。
+- **从 2.2.0 开始**，主动调用 `FlushAsync()` 应处理 `IOException` 和 `UnauthorizedAccessException`。短暂 I/O 错误会重试两次，持续失败的批次留在队列中。若磁盘只写入了部分内容就发生故障，重试可能产生重复行。
+- 退出回调共用 5 秒等待时间。宿主关闭时请在停止业务写入后主动刷新，异常终止或持续写入失败仍可能丢失内存中的日志。
+- 启用清理时，首次初始化后在后台检查过期文件，之后按 `CleanupInterval` 指定的天数在本地时间凌晨 2 点检查。仅处理名称为有效日期且过期的历史日志，跳过占用中的文件和 `error.log` 等其他文件。
+
+#### Snowflake
+
+默认 `NewId()` 使用 41 位毫秒时间、10 位节点和 12 位序号。分布式部署前请为每个进程分配不同的 `WorkerId`。实时序号耗尽时等待时钟推进。
+
+`NewId(time)` 用于按业务时间补录。本地时间转换为 UTC，未指定类型的时间按 UTC 处理。时间戳范围为自 2018-03-15 00:00:00 UTC 起的 1 到 2^41−1 毫秒。每节点每毫秒共 4096 个序号，已用尽时顺延到有空位的毫秒，解析出的时间可能晚于输入，请单独保存精确业务时间。
+
+补录时间落在本进程已过去的实时发号区间时，会保守跳过可能被占用的序号，可用容量可能少于 4096。发号进度仅在本进程内保留，内存占用随补录及高负载（单毫秒超过 2048 个）的不同毫秒数增长。进程重启后重复导入同一数据仍应使用业务唯一键防重。
+
+#### TaskHelper
+
+`TryWaitAsync` 首次立即执行，达到超时时间后返回 408 并停止轮询。超时不会强制终止已经启动的委托。同步和异步重试方法向外传递 `OperationCanceledException`，不再重试已取消的操作。
 
 #### RetryHelper
 ```csharp
@@ -968,10 +970,12 @@ public IResultModel<bool> Save()
 
 ## 📝 当前版本更新
 
-### 2.1.0
-- 修复 `LocalLogHelper` 同步写日志（`WriteMyLogs`/`LogTrace` 等）在队列积压时于调用线程同步刷盘的阻塞点：同步入口改为仅入队立即返回，刷盘统一由后台任务完成（行为变更：同步 API 不再保证返回时日志已尝试落盘，需要立即落盘用 `FlushAsync`）
-- `LocalLogHelper` 新增队列硬上限 10000：超限丢弃新日志并计数，刷盘时输出丢弃汇总，防止磁盘不可写时内存无界增长
-- `LocalLogHelper` 后台刷盘支持阈值唤醒与进程退出优雅取消，退出刷盘增加 5 秒有界等待
+### 2.2.0
+
+- **升级注意**：`LocalLogHelper.FlushAsync()` 写入失败会向调用方抛出异常。后台写入和主动刷新都保留失败批次，按日期分批写入，成功后再出队。
+- 修复日志入队容量竞态、重复唤醒异常、请求上下文滞留、跨区域日期格式及退出期间的日志丢失窗口。清理间隔按天生效，仅清理过期的日期日志。
+- `Snowflake.NewId(time)` 避免乱序发号重复，当前毫秒可用序号耗尽后顺延，拒绝无法解析的零时间戳。
+- `TaskHelper.TryWaitAsync` 按截止时间结束等待，三个同步和异步重试入口收到取消异常后立即退出。
 
 ## 📄 许可证
 

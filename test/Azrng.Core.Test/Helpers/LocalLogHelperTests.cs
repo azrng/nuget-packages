@@ -6,6 +6,7 @@ using Xunit;
 
 namespace Azrng.Core.Test.Helpers;
 
+[Collection("核心日志配置")]
 public class LocalLogHelperTests : IDisposable
 {
     private readonly string _logPath;
@@ -435,6 +436,28 @@ public class LocalLogHelperTests : IDisposable
 
     #endregion
 
+    [Fact]
+    public async Task FlushAsync_ShouldRecoverMessagesAfterFileContention()
+    {
+        Directory.CreateDirectory(_logPath);
+        var path = Path.Combine(_logPath, DateTime.Now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + ".log");
+        var first = Guid.NewGuid().ToString("N");
+        var second = Guid.NewGuid().ToString("N");
+        using (File.Open(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+        {
+            LocalLogHelper.LogError(first);
+            LocalLogHelper.LogError(second);
+            await Assert.ThrowsAnyAsync<IOException>(LocalLogHelper.FlushAsync);
+        }
+
+        await LocalLogHelper.FlushAsync();
+        var content = await File.ReadAllTextAsync(path);
+        var lines = content.Split(Environment.NewLine);
+        Assert.Single(lines, line => line.Contains(first));
+        Assert.Single(lines, line => line.Contains(second));
+        Assert.True(content.IndexOf(second, StringComparison.Ordinal) > content.IndexOf(first, StringComparison.Ordinal));
+    }
+
     #region 队列溢出行为
 
     [Fact]
@@ -460,18 +483,130 @@ public class LocalLogHelperTests : IDisposable
     }
 
     [Fact]
-    public async Task WriteMyLogs_BeyondHardLimit_DropsOverflowWithoutThrowing()
+    public async Task ConcurrentProducers_ShouldRespectCapacityAndReportLostMessagesOnce()
     {
-        // 超过硬上限（10000）：溢出入队被丢弃并计数，不得抛异常或阻塞调用线程
-        Func<Task> act = async () =>
-        {
-            for (var i = 0; i < 10500; i++)
-                LocalLogHelper.WriteMyLogs("Info", $"Overflow_{i}");
-            await LocalLogHelper.FlushAsync();
-        };
+        // 独立写入器不启动后台消费，保证所有生产者都在同一轮容量限制内。
+        var directory = NewDirectory();
+        var writer = new LocalLogWriter(directory);
+        var day = new DateTime(2026, 1, 1);
+        Parallel.For(0, 10500, i => writer.Enqueue(day, "Info", $"entry-{i}"));
+        var path = Path.Combine(directory, "20260101.log");
+        using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await Assert.ThrowsAnyAsync<IOException>(writer.FlushAsync);
 
-        await act.Should().NotThrowAsync();
+        await Task.WhenAll(writer.FlushAsync(), writer.FlushAsync());
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Equal(10001, lines.Length);
+        Assert.Equal(10000, lines.Where(line => line.Contains("entry-")).Distinct().Count());
+        Assert.Single(lines, line => line.Contains("丢弃 500 条日志"));
     }
+
+    [Fact]
+    public async Task BackgroundWriter_ShouldWakeAndDrainAcrossBatches()
+    {
+        var directory = NewDirectory();
+        var writer = new LocalLogWriter(directory);
+        var date = new DateTime(2026, 1, 1);
+        for (var i = 0; i < 1201; i++)
+            writer.Enqueue(date, "Info", $"entry-{i}");
+
+        using var stop = new CancellationTokenSource();
+        var worker = writer.RunAsync(stop.Token);
+        var path = Path.Combine(directory, "20260101.log");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (!File.Exists(path) || ReadLines().Length < 1201)
+                await Task.Delay(20, timeout.Token);
+        }
+        finally
+        {
+            stop.Cancel();
+            await worker.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
+        Assert.Equal(1201, File.ReadLines(path).Count());
+
+        string[] ReadLines()
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        }
+    }
+
+    [Fact]
+    public async Task FlushAsync_ShouldKeepOnlyUncommittedBatchesOnFailure()
+    {
+        var directory = NewDirectory();
+        var writer = new LocalLogWriter(directory);
+        var day = new DateTime(2026, 1, 1);
+        var tomorrow = Path.Combine(directory, "20260102.log");
+        for (var i = 0; i < 501; i++)
+            writer.Enqueue(day, "Info", $"entry-{i}");
+        writer.Enqueue(day.AddDays(1), "Info", "next-day");
+
+        using (File.Open(tomorrow, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await Assert.ThrowsAnyAsync<IOException>(writer.FlushAsync);
+        await writer.FlushAsync();
+
+        Assert.Equal(501, File.ReadLines(Path.Combine(directory, "20260101.log")).Count());
+        Assert.EndsWith("next-day", Assert.Single(File.ReadLines(tomorrow)));
+    }
+
+    [Fact]
+    public async Task FlushAsync_ShouldUseGregorianDatesRegardlessOfCulture()
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("th-TH");
+            var directory = NewDirectory();
+            var writer = new LocalLogWriter(directory);
+            writer.Enqueue(new DateTime(2026, 1, 2, 8, 30, 0), "Info", "message");
+            await writer.FlushAsync();
+            Assert.StartsWith("2026-01-02 08:30:00", File.ReadAllText(Path.Combine(directory, "20260102.log")));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task CleanupAsync_ShouldOnlyRemoveExpiredDailyLogs()
+    {
+        var directory = NewDirectory();
+        var writer = new LocalLogWriter(directory);
+        var now = new DateTime(2026, 2, 1, 12, 0, 0);
+        foreach (var file in new[] { "20260101.log", "20260131.log", "20260102.log", "20260230.log", "audit.log", "error.log" })
+        {
+            var path = Path.Combine(directory, file);
+            File.WriteAllText(path, "test");
+            File.SetLastWriteTime(path, now.AddDays(file == "20260131.log" ? -1 : -10));
+        }
+
+        using (File.Open(Path.Combine(directory, "20260102.log"), FileMode.Open, FileAccess.Write, FileShare.None))
+            await writer.CleanupAsync(now, 7);
+
+        Assert.False(File.Exists(Path.Combine(directory, "20260101.log")));
+        foreach (var file in new[] { "20260131.log", "20260102.log", "20260230.log", "audit.log", "error.log" })
+            Assert.True(File.Exists(Path.Combine(directory, file)), file);
+    }
+
+    [Theory]
+    [InlineData(0, 7)]
+    [InlineData(-1, 7)]
+    [InlineData(1, 1)]
+    [InlineData(30, 30)]
+    public void CleanupInterval_ShouldControlNextRun(int interval, int expectedDays)
+    {
+        var now = new DateTime(2026, 2, 1, 12, 0, 0);
+        Assert.Equal(now.Date.AddDays(expectedDays).AddHours(2), LocalLogHelper.NextCleanup(now, interval));
+    }
+
+    private static string NewDirectory() =>
+        Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "log-tests", Guid.NewGuid().ToString("N"))).FullName;
 
     #endregion
 }

@@ -1,5 +1,6 @@
 using Azrng.Core.Results;
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -46,18 +47,26 @@ namespace Azrng.Core.Helpers
         /// <returns>成功/超时</returns>
         public static async Task<IResultModel<T>> TryWaitAsync<T>(Func<Task<IResultModel<T>>> func, TimeSpan timeout)
         {
-            using var time = new PeriodicTimer(TimeSpan.FromSeconds(1));
-
-            var endTimeUtc = DateTime.UtcNow.Add(timeout);
-            while (true)
+            var elapsed = Stopwatch.StartNew();
+            using var deadline = new CancellationTokenSource(timeout > TimeSpan.Zero ? timeout : TimeSpan.Zero);
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            try
             {
-                //先执行再等待：原实现在超时窗口小于一个周期(1s)时一次都不执行 func 直接返回超时
-                var result = await func();
-                if (result.IsSuccess)
-                    return result;
-
-                if (DateTime.UtcNow >= endTimeUtc || !await time.WaitForNextTickAsync())
-                    break;
+                // 首次立即执行。超时只结束等待，无法强制终止不接受取消令牌的委托。
+                do
+                {
+                    var pending = func();
+                    var result = await pending.WaitAsync(deadline.Token).ConfigureAwait(false);
+                    if (timeout > TimeSpan.Zero && elapsed.Elapsed >= timeout)
+                        break;
+                    if (result.IsSuccess)
+                        return result;
+                }
+                while (await timer.WaitForNextTickAsync(deadline.Token).ConfigureAwait(false) && elapsed.Elapsed < timeout);
+            }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == deadline.Token)
+            {
+                return ResultModel<T>.Error("超时", "408");
             }
 
             return ResultModel<T>.Error("超时", "408");
@@ -83,16 +92,12 @@ namespace Azrng.Core.Helpers
             {
                 try
                 {
-                    var result = await func.Invoke();
+                    var result = await func.Invoke().ConfigureAwait(false);
                     return result;
                 }
-                catch (Exception ex) when (attempts < maxAttempts)
+                catch (Exception ex) when (ex is not OperationCanceledException && attempts < maxAttempts)
                 {
-                    await Task.Delay(delayInMilliseconds);
-                }
-                catch (Exception ex)
-                {
-                    throw;
+                    await Task.Delay(delayInMilliseconds).ConfigureAwait(false);
                 }
             }
 
@@ -121,13 +126,9 @@ namespace Azrng.Core.Helpers
                     var result = func.Invoke();
                     return result;
                 }
-                catch (Exception ex) when (attempts < maxAttempts)
+                catch (Exception ex) when (ex is not OperationCanceledException && attempts < maxAttempts)
                 {
                     Thread.Sleep(delayInMilliseconds);
-                }
-                catch (Exception ex)
-                {
-                    throw;
                 }
             }
 
@@ -154,13 +155,9 @@ namespace Azrng.Core.Helpers
                     action.Invoke();
                     return;
                 }
-                catch (Exception ex) when (attempts < maxAttempts)
+                catch (Exception ex) when (ex is not OperationCanceledException && attempts < maxAttempts)
                 {
                     Thread.Sleep(delayInMilliseconds);
-                }
-                catch (Exception ex)
-                {
-                    throw;
                 }
             }
         }

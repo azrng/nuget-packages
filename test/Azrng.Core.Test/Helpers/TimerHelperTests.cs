@@ -4,8 +4,13 @@ using Xunit;
 
 namespace Azrng.Core.Test.Helpers;
 
-public class TimerHelperTests
+[Collection("控制台输入输出")]
+public class TimerHelperTests : IDisposable
 {
+    private readonly TextWriter _output = Console.Out;
+
+    public void Dispose() => Console.SetOut(_output);
+
     [Fact]
     public void Measure_ShouldReturnPositiveTimeSpan()
     {
@@ -42,7 +47,6 @@ public class TimerHelperTests
         TimerHelper.MeasureAndPrint(() => executed = true, "test");
 
         executed.Should().BeTrue();
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     [Fact]
@@ -56,7 +60,6 @@ public class TimerHelperTests
         var output = writer.ToString();
         output.Should().Contain("MyTask");
         output.Should().Contain("ms");
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     [Fact]

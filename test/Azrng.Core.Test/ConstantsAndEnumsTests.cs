@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Azrng.Core.Test;
 
+[Collection("核心日志配置")]
 public class ConstantsAndEnumsTests
 {
     #region LogLevel Enum

@@ -15,12 +15,12 @@ namespace Azrng.Core
         public static bool IsClearLocalLog { get; set; } = true;
 
         /// <summary>
-        /// 日志清理间隔
+        /// 日志清理间隔（天），非正数按 7 天处理，首次启动时检查，之后在指定间隔后的凌晨 2 点检查
         /// </summary>
         public static int CleanupInterval { get; set; } = 7;
 
         /// <summary>
-        /// 日志保留天数
+        /// 日志保留天数，按最后写入时间计算，非正数按 7 天处理
         /// </summary>
         public static int LogRetentionDays { get; set; } = 7;
     }

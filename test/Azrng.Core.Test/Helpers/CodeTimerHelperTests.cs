@@ -4,8 +4,13 @@ using Xunit;
 
 namespace Azrng.Core.Test.Helpers;
 
-public class CodeTimerHelperTests
+[Collection("控制台输入输出")]
+public class CodeTimerHelperTests : IDisposable
 {
+    private readonly TextWriter _output = Console.Out;
+
+    public void Dispose() => Console.SetOut(_output);
+
     [Fact]
     public void Time_ActionDelegate_WithEmptyName_ShouldReturnEarly()
     {
@@ -44,7 +49,6 @@ public class CodeTimerHelperTests
         CodeTimerHelper.Time("test", 5, (CodeTimerHelper.ActionDelegate)(() => callCount++));
 
         callCount.Should().Be(5);
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     [Fact]
@@ -58,7 +62,6 @@ public class CodeTimerHelperTests
         var output = writer.ToString();
         output.Should().Contain("MyTest");
         output.Should().Contain("运行时间");
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     [Fact]
@@ -109,7 +112,6 @@ public class CodeTimerHelperTests
         CodeTimerHelper.Time("test", 5, new TestAction(() => callCount++));
 
         callCount.Should().Be(5);
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     [Fact]
@@ -123,7 +125,6 @@ public class CodeTimerHelperTests
         var output = writer.ToString();
         output.Should().Contain("IActionTest");
         output.Should().Contain("运行时间");
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     }
 
     private class TestAction : IAction

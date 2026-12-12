@@ -5,7 +5,8 @@
         <Authors>Azrng</Authors>
         <Copyright>版权归Azrng所有</Copyright>
         <Description>基本的公共核心类库</Description>
-        <Version>2.1.0</Version>
+        <Version>2.2.0</Version>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <PackageId>Azrng.Core</PackageId>
         <Nullable>enable</Nullable>
         <RepositoryUrl>https://github.com/azrng/nuget-packages</RepositoryUrl>

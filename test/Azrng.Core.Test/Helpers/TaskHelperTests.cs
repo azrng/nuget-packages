@@ -39,7 +39,6 @@ public class TaskHelperTests
         {
             await Task.Delay(10);
             throw new InvalidOperationException("原始异常");
-            return 42;
         }, TimeSpan.FromSeconds(5));
 
         (await action.Should().ThrowAsync<InvalidOperationException>())
@@ -79,6 +78,50 @@ public class TaskHelperTests
         result.IsSuccess.Should().BeTrue();
         result.Data.Should().Be(42);
         count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TryWaitAsync_ShouldNotPollAgainAfterDeadline()
+    {
+        var calls = 0;
+        var result = await TaskHelper.TryWaitAsync(() => Task.FromResult(++calls == 1
+            ? ResultModel<int>.Error("等待中")
+            : ResultModel<int>.Success(1)), TimeSpan.FromMilliseconds(50));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task TryWaitAsync_ShouldStopWaitingForPendingOperation()
+    {
+        var pending = new TaskCompletionSource<IResultModel<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = await TaskHelper.TryWaitAsync(() => pending.Task, TimeSpan.FromMilliseconds(50))
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Retry_ShouldPropagateCancellationWithoutRetrying()
+    {
+        var calls = 0;
+        int Cancel()
+        {
+            calls++;
+            throw new OperationCanceledException();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TaskHelper.ExecuteFuncWithRetryAsync<int>(() =>
+            {
+                calls++;
+                return Task.FromCanceled<int>(new CancellationToken(true));
+            }, 3, 0));
+        Assert.Equal(1, calls);
+        Assert.Throws<OperationCanceledException>(() => TaskHelper.ExecuteFuncWithRetry(Cancel, 3, 0));
+        Assert.Equal(2, calls);
+        Assert.Throws<OperationCanceledException>(() => TaskHelper.ExecuteActionWithRetry(() => Cancel(), 3, 0));
+        Assert.Equal(3, calls);
     }
 
     [Fact]

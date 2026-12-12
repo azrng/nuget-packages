@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Net;
@@ -21,7 +22,7 @@ namespace Azrng.Core.Helpers
         低5位取进程Id右移2位（Windows进程Id按4对齐，直接取低5位只有8个有效值）。
         自动派生只能降低撞号概率（同机不同进程进程Id模128相同、不同机器哈希落入同一桶时仍会撞号），
         不能保证唯一；分布式部署应通过 ConfigureWorkerId 显式配置。
-        12位序列号，表示范围0~4095，一直递增，即使毫秒数加一，这里也不会归零，避免被恶意用户轻易猜测得到前后订单号；
+        12位序列号，每个毫秒可分配0~4095。指定时间用尽后自动顺延。
          */
 
         #region 属性
@@ -36,7 +37,7 @@ namespace Azrng.Core.Helpers
         private static readonly object SyncRoot = new object();
 
         /// <summary>
-        /// 开始时间戳 首次使用前设置，否则无效，默认2018-3-15
+        /// 雪花时间戳基准，零毫秒保留给无效 ID。
         /// </summary>
         private static DateTime StartTimestamp { get; } = new DateTime(2018, 3, 15, 0, 0, 0, DateTimeKind.Utc);
 
@@ -57,9 +58,17 @@ namespace Azrng.Core.Helpers
         private static bool _hasGeneratedId;
 
         /// <summary>
-        /// 当前序列
+        /// 当前实时毫秒的下一个可用序号。
         /// </summary>
-        private static int _sequence;
+        private static int _nextSequence;
+
+        // 允许乱序补录历史时间，必须记住指定毫秒已使用的序号，不能只记全局游标。
+        private static readonly Dictionary<long, int> NextByTime = new Dictionary<long, int>();
+        private const int HistoryThreshold = 1 << (SequenceBits - 1);
+        private static int _realtimeHighWatermark;
+        private static long _lastRequestedTime;
+        private static long _lastAllocatedTime;
+        private static long _firstRealtime;
 
         /// <summary>
         /// 距离开始时间的毫秒数
@@ -129,58 +138,82 @@ namespace Azrng.Core.Helpers
 
             lock (SyncRoot)
             {
-                var ms = _watch.ElapsedMilliseconds + _msStart;
-                var wid = WorkerId & WorkerIdMask;
-                var seq = ++_sequence & SequenceMask;
-
-                // 避免时间倒退
-                if (ms < _lastTime) ms = _lastTime;
-
-                // 相同毫秒内，如果序列号用尽，则等待到下一毫秒，避免生成重复Id
-                if (_lastTime == ms && seq == 0)
+                while (true)
                 {
-                    while (_lastTime == ms)
-                        ms = _watch.ElapsedMilliseconds + _msStart;
+                    var ms = _msStart + _watch.ElapsedMilliseconds;
+                    if (ms > MaxTimestamp)
+                        throw new InvalidOperationException("雪花 ID 时间戳已耗尽。");
+
+                    if (ms > _lastTime)
+                    {
+                        // 普通发号按已用序号的上界为历史补录预留空间，避免每毫秒新增字典项。
+                        // 超过半区或混用补录的毫秒单独记账，避免一次峰值占满所有历史时间。
+                        if (_nextSequence > HistoryThreshold || NextByTime.ContainsKey(_lastTime))
+                            NextByTime[_lastTime] = _nextSequence;
+                        else
+                            _realtimeHighWatermark = Math.Max(_realtimeHighWatermark, _nextSequence);
+                        if (_firstRealtime == 0)
+                            _firstRealtime = ms;
+
+                        _lastTime = ms;
+                        NextByTime.TryGetValue(ms, out _nextSequence);
+                    }
+
+                    if (_nextSequence <= SequenceMask)
+                    {
+                        _hasGeneratedId = true;
+                        return CreateId(_lastTime, WorkerId, _nextSequence++);
+                    }
+
+                    // 时钟尚未前进或当前毫秒已经被指定时间发号用尽。
+                    Thread.Yield();
                 }
-
-                _lastTime = ms;
-
-                /*
-                    * 每个毫秒内_Sequence没有归零，主要是为了安全，避免被人猜测得到前后Id。
-                    * 而毫秒内的顺序，重要性不大。
-                    */
-
-                var id = CreateId(ms, wid, seq);
-                _hasGeneratedId = true;
-                return id;
             }
         }
 
         /// <summary>
-        /// 获取指定时间的Id，带上节点和序列号。可用于根据业务时间构造插入Id
+        /// 使用业务时间生成 ID。当前毫秒容量不足时顺延到下一个有空位的毫秒。
         /// </summary>
-        /// <param name="time">时间</param>
-        /// <returns></returns>
+        /// <param name="time">本地时间转换为 UTC，未标记的时间按 UTC 处理。</param>
+        /// <exception cref="ArgumentOutOfRangeException">时间戳不足一毫秒或超出 41 位上限。</exception>
+        /// <exception cref="InvalidOperationException">已无可用的时间戳和序号。</exception>
         public static long NewId(DateTime time)
         {
+            var ms = (ToUtc(time) - StartTimestamp).Ticks / TimeSpan.TicksPerMillisecond;
+            if (ms <= 0 || ms > MaxTimestamp)
+                throw new ArgumentOutOfRangeException(nameof(time), "雪花 ID 时间戳必须在 1 到 2^41-1 毫秒之间。");
+
             Init();
-
-            var utcTime = ToUtc(time);
-            if (utcTime < StartTimestamp)
-                throw new ArgumentOutOfRangeException(nameof(time), "时间不能早于雪花ID起始时间。");
-
-            var ms = (long)(utcTime - StartTimestamp).TotalMilliseconds;
-            if (ms > MaxTimestamp)
-                throw new ArgumentOutOfRangeException(nameof(time), "时间超出雪花ID时间戳可表示范围。");
-
             lock (SyncRoot)
             {
-                var wid = WorkerId & WorkerIdMask;
-                var seq = ++_sequence & SequenceMask;
+                // 同一业务时间连续批量导入时，跳过已经耗尽的毫秒。
+                var requested = ms;
+                if (requested == _lastRequestedTime)
+                    ms = _lastAllocatedTime;
 
-                var id = CreateId(ms, wid, seq);
-                _hasGeneratedId = true;
-                return id;
+                for (; ms <= MaxTimestamp; ms++)
+                {
+                    int sequence;
+                    if (ms == _lastTime)
+                        sequence = _nextSequence;
+                    else if (!NextByTime.TryGetValue(ms, out sequence) && _firstRealtime != 0 &&
+                             ms >= _firstRealtime && ms < _lastTime)
+                        sequence = _realtimeHighWatermark;
+
+                    if (sequence > SequenceMask)
+                        continue;
+
+                    _lastRequestedTime = requested;
+                    _lastAllocatedTime = ms;
+                    NextByTime[ms] = sequence + 1;
+                    if (ms == _lastTime)
+                        _nextSequence = sequence + 1;
+
+                    _hasGeneratedId = true;
+                    return CreateId(ms, WorkerId, sequence);
+                }
+
+                throw new InvalidOperationException("雪花 ID 时间戳已耗尽。");
             }
         }
 
