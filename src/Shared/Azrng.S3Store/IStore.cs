@@ -17,7 +17,7 @@
         /// 检查桶内是否存在某一个文件目录
         /// </summary>
         /// <param name="bucketName">桶名称</param>
-        /// <param name="folderPath">文件目录</param>
+        /// <param name="folderPath">文件目录，末尾的斜杠可省略</param>
         /// <param name="cancellationToken">取消令牌</param>
         /// <returns>目录是否存在</returns>
         Task<bool> CheckBucketFolderExistAsync(string bucketName, string folderPath, CancellationToken cancellationToken = default);
@@ -47,7 +47,7 @@
                                      CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// 上传文件。传输或权限失败时抛出 <c>Amazon.Runtime.AmazonServiceException</c> 等异常；HTTP 响应非 200 时返回 false。
+        /// 上传文件。开启自动建桶时，收到 NoSuchBucket 后建桶并重试一次。传输或权限失败时抛出 SDK 异常。
         /// </summary>
         /// <param name="bucketName">桶名称</param>
         /// <param name="fileName">文件名</param>
@@ -60,7 +60,7 @@
                                    IDictionary<string, string>? userMetadata = null, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// 上传文件流。传输或权限失败时抛出 <c>Amazon.Runtime.AmazonServiceException</c> 等异常；HTTP 响应非 200 时返回 false。
+        /// 上传文件流。开启自动建桶时，可定位流在缺桶时重试一次，不可定位流先检查桶。传输或权限失败时抛出 SDK 异常。
         /// </summary>
         /// <param name="bucketName">桶名称</param>
         /// <param name="fileName">文件名</param>
@@ -139,7 +139,8 @@
         /// <param name="bucketName">桶名称</param>
         /// <param name="access">匿名读访问级别</param>
         /// <param name="cancellationToken">取消令牌</param>
-        /// <returns>是否配置成功</returns>
+        /// <returns>是否配置成功，桶不存在时返回 false</returns>
+        /// <exception cref="ArgumentOutOfRangeException">匿名访问级别未定义。</exception>
         Task<bool> ConfigBucketPolicyAsync(string bucketName, BucketReadAccess access, CancellationToken cancellationToken = default);
 
         /// <summary>
@@ -157,7 +158,7 @@
         /// </summary>
         /// <param name="bucketName">桶名称</param>
         /// <param name="cancellationToken">取消令牌</param>
-        /// <returns>策略内容；桶不存在返回空字符串</returns>
+        /// <returns>策略内容；桶不存在或尚未设置策略时返回空字符串，其他故障抛出 SDK 异常</returns>
         Task<string> GetBucketPolicyAsync(string bucketName, CancellationToken cancellationToken = default);
     }
 }

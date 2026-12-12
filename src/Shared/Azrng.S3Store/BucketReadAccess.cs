@@ -6,7 +6,7 @@ namespace Azrng.S3Store
     public enum BucketReadAccess
     {
         /// <summary>
-        /// 仅公开读：匿名可读取对象与列出对象，不可写入/删除。
+        /// 仅允许匿名读取已知键的对象，不授予列举、写入或删除权限。
         /// 适用于源码快照、静态资源等只需要公开下载的场景。
         /// </summary>
         ReadOnly,
