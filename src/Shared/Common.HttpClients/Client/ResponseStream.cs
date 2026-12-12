@@ -1,5 +1,7 @@
+using System;
 using System.IO;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Common.HttpClients
@@ -46,6 +48,17 @@ namespace Common.HttpClients
         public override int Read(byte[] buffer, int offset, int count)
         {
             return _innerStream.Read(buffer, offset, count);
+        }
+
+        // 直接转发两个异步重载，避免基类回退到同步读取后无法中途取消。
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return _innerStream.ReadAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            return _innerStream.ReadAsync(buffer, cancellationToken);
         }
 
         public override long Seek(long offset, SeekOrigin origin)

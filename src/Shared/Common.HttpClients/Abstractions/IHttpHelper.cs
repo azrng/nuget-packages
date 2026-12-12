@@ -7,7 +7,8 @@ using System.Threading.Tasks;
 namespace Common.HttpClients
 {
     /// <summary>
-    /// http请求基类，所有方法返回 <see cref="IHttpResult{T}"/> 包装结果
+    /// HTTP 请求客户端。超时、熔断、并发拒绝或传输中断时返回 503 降级响应，调用方主动取消时抛出
+    /// <see cref="System.OperationCanceledException"/>。流交付后的读取和取消由调用方负责。
     /// </summary>
     public interface IHttpHelper
     {
@@ -174,7 +175,7 @@ namespace Common.HttpClients
         Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation = default);
 
         /// <summary>
-        /// 下载文件到本地路径
+        /// 下载到同目录的独立临时文件，完成后替换目标文件。本地文件操作失败时抛出相应异常。
         /// </summary>
         /// <param name="url">下载地址</param>
         /// <param name="filePath">保存的本地文件路径</param>

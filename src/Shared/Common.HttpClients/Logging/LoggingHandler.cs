@@ -71,7 +71,15 @@ namespace Common.HttpClients
 
             if (!skipLogging)
             {
-                await LogAuditAsync(request, response, startTime, traceId, options).ConfigureAwait(false);
+                try
+                {
+                    await LogAuditAsync(request, response, startTime, traceId, options, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
             }
 
             return response;
@@ -133,19 +141,21 @@ namespace Common.HttpClients
                                          HttpResponseMessage response,
                                          DateTime startTime,
                                          string traceId,
-                                         HttpClientOptions options)
+                                         HttpClientOptions options,
+                                         CancellationToken cancellationToken)
         {
             try
             {
                 var redactor = GetRedactor(options);
 
                 var reqHeader = ReadRequestHeader(request, redactor, options);
-                var reqContent = TruncateContent(await ReadRequestContentAsync(request, redactor, options).ConfigureAwait(false),
+                var reqContent = TruncateContent(
+                    await ReadRequestContentAsync(request, redactor, options, cancellationToken).ConfigureAwait(false),
                     options.MaxRequestBodyLength);
 
                 var respHeader = ReadResponseHeader(response, redactor, options);
                 var respContent = TruncateContent(
-                    await ReadResponseContentAsync(request, response, redactor, options).ConfigureAwait(false),
+                    await ReadResponseContentAsync(request, response, redactor, options, cancellationToken).ConfigureAwait(false),
                     options.MaxOutputResponseLength);
                 var statusCode = response.StatusCode.ToString();
                 var elapsed = DateTime.UtcNow - startTime;
@@ -156,7 +166,7 @@ namespace Common.HttpClients
                     traceId, request.RequestUri, request.Method, statusCode, elapsed.TotalMilliseconds,
                     reqHeader, reqContent, respHeader, respContent);
             }
-            catch (Exception logEx)
+            catch (Exception logEx) when (!HttpFallback.ShouldHandle(logEx))
             {
                 _logger.LogWarning(logEx, "记录 Http 审计日志时发生错误");
             }
@@ -220,7 +230,7 @@ namespace Common.HttpClients
         /// 读取请求内容并应用脱敏
         /// </summary>
         private async Task<string?> ReadRequestContentAsync(HttpRequestMessage request, IHttpLogRedactor redactor,
-                                                            HttpClientOptions options)
+                                                            HttpClientOptions options, CancellationToken cancellationToken)
         {
             try
             {
@@ -235,10 +245,10 @@ namespace Common.HttpClients
                     return "[multipart form-data content skipped]";
                 }
 
-                var contentStr = await content.ReadAsStringAsync().ConfigureAwait(false);
+                var contentStr = await content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 return options.EnableLogRedaction ? redactor.RedactContent(contentStr) : contentStr;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "读取请求内容失败");
                 return "filter_read_request_content_error";
@@ -251,28 +261,24 @@ namespace Common.HttpClients
         private async Task<string?> ReadResponseContentAsync(HttpRequestMessage request,
                                                              HttpResponseMessage response,
                                                              IHttpLogRedactor redactor,
-                                                             HttpClientOptions options)
+                                                             HttpClientOptions options, CancellationToken cancellationToken)
         {
+            if (request.Options.TryGetValue(HttpClientRequestOptionKeys.SkipResponseBodyAudit, out var skipBodyAudit) &&
+                skipBodyAudit)
+            {
+                return "[response body skipped for streaming request]";
+            }
+
+            var content = response.Content;
+            if (IsBinaryMediaType(content.Headers.ContentType?.MediaType))
+            {
+                return string.Empty;
+            }
+
+            // 审计是响应体的首次读取，传输失败要向上抛出，避免再次读取已中断的流。
+            var str = await content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (request.Options.TryGetValue(HttpClientRequestOptionKeys.SkipResponseBodyAudit, out var skipBodyAudit) &&
-                    skipBodyAudit)
-                {
-                    return "[response body skipped for streaming request]";
-                }
-
-                var content = response.Content;
-                if (content == null)
-                {
-                    return null;
-                }
-
-                if (IsBinaryMediaType(content.Headers.ContentType?.MediaType))
-                {
-                    return string.Empty;
-                }
-
-                var str = await content.ReadAsStringAsync().ConfigureAwait(false);
                 return options.EnableLogRedaction ? redactor.RedactContent(str) : str;
             }
             catch (Exception ex)

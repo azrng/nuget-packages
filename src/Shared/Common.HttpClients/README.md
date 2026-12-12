@@ -286,6 +286,8 @@ var result = await _httpHelper.DownloadFileAsync(
 // 下载失败时自动清理不完整的文件
 ```
 
+每次下载在目标目录独占创建随机命名的临时文件，写入完成后再替换目标文件。并发下载到同一路径时，最后一次成功替换的内容生效。取消或传输中断时只清理本次创建的临时文件。本地路径、权限和磁盘写入错误仍抛出相应异常。
+
 ### SOAP 请求
 
 ```csharp
@@ -390,7 +392,11 @@ var result = await _httpHelper.GetAsync<User>(url, new HttpSendOptions { Headers
 
 ## 异常处理
 
-4.0 起统一为结果对象模型：失败始终返回 `IHttpResult(IsSuccess=false)`，不再有"抛异常 / 返回结果"双开关。需要抛异常的调用风格，显式调用 `EnsureSuccess()`。传输失败（网络异常、超时）、非 2xx 状态码、响应体反序列化失败均按失败结果返回（`IsFallbackResponse=true` 表示为 Polly 降级合成的 503 响应）。
+返回 `IHttpResult<T>` 的方法将非 2xx 响应和 JSON 解析失败表示为失败结果。需要抛异常时可调用 `EnsureSuccess()`。
+
+- 总超时、熔断、并发队列已满或传输中断时，返回 `IsSuccess=false`、`IsFallbackResponse=true` 的 503 降级结果。服务端实际返回的 503 保留原始内容。
+- 调用方主动取消时抛出 `OperationCanceledException`。
+- `GetStreamAsync` 和 `PostStreamAsync` 成功交付流后，由调用方为后续 `ReadAsync` 传入取消令牌、处理读取异常并释放流。
 
 ```csharp
 var result = await _httpHelper.GetAsync<User>(url);
@@ -427,7 +433,7 @@ var user = (await _httpHelper.GetAsync<User>(url)).EnsureSuccess().Data;
 4. **熔断器（Circuit Breaker）** - 错误率达到阈值时暂时停止请求
 5. **重试策略（Retry）** - 自动重试 5xx、408、超时等失败请求；调用点可通过 `HttpSendOptions.EnableRetry = false` 单独关闭（非幂等场景）
 
-> 整个请求链（含所有重试）受单次 `Timeout` 上限约束；超时后由 Fallback 兜底为 503 降级响应。
+> 一次请求共用一个 `Timeout` 时间预算，覆盖排队、重试、审计读取、普通响应体读取及文件下载。流式接口成功返回后，调用方自行控制后续读取时间。
 > 全局默认 `MaxRetryAttempts = 3` 对所有请求生效；token 换发等非幂等端点建议在调用点设置 `EnableRetry = false`，或为该服务单独注册客户端并配置 `MaxRetryAttempts = 0`。
 
 ## 日志

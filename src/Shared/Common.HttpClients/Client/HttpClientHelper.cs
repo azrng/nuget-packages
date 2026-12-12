@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Polly;
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
@@ -74,39 +75,15 @@ namespace Common.HttpClients
         {
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var request = CreateRequestMessage(HttpMethod.Get, fullUrl, opt?.Headers);
-            request.Options.Set(HttpClientRequestOptionKeys.SkipResponseBodyAudit, true);
-            var response = await SendCoreAsync(request, cancellation, HttpCompletionOption.ResponseHeadersRead, opt)
+            return await SendForResultAsync<Stream>(request, fullUrl, opt, cancellation, OpenResponseStreamAsync)
                 .ConfigureAwait(false);
-
-            try
-            {
-                var isFallback = IsFallbackResponse(response);
-                var statusCode = response.StatusCode;
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    var errorContent = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-                    _logger.LogError("API:{Url} error: {StatusCode} - {ErrorContent}", fullUrl, (int)statusCode, errorContent);
-                    response.Dispose();
-                    return HttpResult<Stream>.Fail(errorContent, statusCode, errorContent, isFallback);
-                }
-
-                var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                return HttpResult<Stream>.Success(new ResponseStream(stream, response), statusCode, null);
-            }
-            catch
-            {
-                response.Dispose();
-                throw;
-            }
         }
 
         public async Task<IHttpResult<T>> GetAsync<T>(string url, HttpSendOptions? opt = null, CancellationToken cancellation = default)
         {
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var request = CreateRequestMessage(HttpMethod.Get, fullUrl, opt?.Headers);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PostAsync<T>(string url, object data, HttpSendOptions? opt = null,
@@ -116,8 +93,7 @@ namespace Common.HttpClients
             var jsonData = data is string ? data.ToString() : JsonHelper.ToJson(data, GetOptions().JsonNamingPolicy);
             using var content = new StringContent(jsonData ?? string.Empty, Encoding.UTF8, "application/json");
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, content);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PostFormDataAsync<T>(string url, IEnumerable<KeyValuePair<string, string>> data,
@@ -126,8 +102,7 @@ namespace Common.HttpClients
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var httpContent = new FormUrlEncodedContent(data);
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, httpContent);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public Task<IHttpResult<T>> PostFormUrlEncodedAsync<T>(string url, IEnumerable<KeyValuePair<string, string>> data,
@@ -143,31 +118,8 @@ namespace Common.HttpClients
             var jsonData = data is string ? data.ToString() : JsonHelper.ToJson(data, GetOptions().JsonNamingPolicy);
             using var content = new StringContent(jsonData ?? string.Empty, Encoding.UTF8, "application/json");
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, content);
-            request.Options.Set(HttpClientRequestOptionKeys.SkipResponseBodyAudit, true);
-            var response = await SendCoreAsync(request, cancellation, HttpCompletionOption.ResponseHeadersRead, opt)
+            return await SendForResultAsync<Stream>(request, fullUrl, opt, cancellation, OpenResponseStreamAsync)
                 .ConfigureAwait(false);
-
-            try
-            {
-                var isFallback = IsFallbackResponse(response);
-                var statusCode = response.StatusCode;
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    var errorContent = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-                    _logger.LogError("API:{Url} error: {StatusCode} - {ErrorContent}", fullUrl, (int)statusCode, errorContent);
-                    response.Dispose();
-                    return HttpResult<Stream>.Fail(errorContent, statusCode, errorContent, isFallback);
-                }
-
-                var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                return HttpResult<Stream>.Success(new ResponseStream(stream, response), statusCode, null);
-            }
-            catch
-            {
-                response.Dispose();
-                throw;
-            }
         }
 
         public async Task<IHttpResult<T>> PostFormDataAsync<T>(string url, MultipartFormDataContent data, HttpSendOptions? opt = null,
@@ -175,8 +127,7 @@ namespace Common.HttpClients
         {
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, data);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PostSoapAsync<T>(string url, string xmlData, HttpSendOptions? opt = null,
@@ -185,8 +136,7 @@ namespace Common.HttpClients
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var content = new StringContent(xmlData ?? string.Empty, Encoding.UTF8, "application/soap+xml");
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, content);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PostFormDataAsync<T>(string url, string parameter, Stream stream, string fileName,
@@ -202,8 +152,7 @@ namespace Common.HttpClients
             formData.Add(byteContent);
 
             using var request = CreateRequestMessage(HttpMethod.Post, fullUrl, opt?.Headers, formData);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PutAsync<T>(string url, object data, HttpSendOptions? opt = null,
@@ -213,16 +162,14 @@ namespace Common.HttpClients
             var jsonData = data is string ? data.ToString() : JsonHelper.ToJson(data, GetOptions().JsonNamingPolicy);
             using var content = new StringContent(jsonData ?? string.Empty, Encoding.UTF8, "application/json");
             using var request = CreateRequestMessage(HttpMethod.Put, fullUrl, opt?.Headers, content);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> DeleteAsync<T>(string url, HttpSendOptions? opt = null, CancellationToken cancellation = default)
         {
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var request = CreateRequestMessage(HttpMethod.Delete, fullUrl, opt?.Headers);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> DeleteAsync<T>(string url, object data, HttpSendOptions? opt = null,
@@ -232,8 +179,7 @@ namespace Common.HttpClients
             var jsonData = data is string ? data.ToString() : JsonHelper.ToJson(data, GetOptions().JsonNamingPolicy);
             using var content = new StringContent(jsonData ?? string.Empty, Encoding.UTF8, "application/json");
             using var request = CreateRequestMessage(HttpMethod.Delete, fullUrl, opt?.Headers, content);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<IHttpResult<T>> PatchAsync<T>(string url, object data, HttpSendOptions? opt = null,
@@ -243,8 +189,7 @@ namespace Common.HttpClients
             var jsonData = data is string ? data.ToString() : JsonHelper.ToJson(data, GetOptions().JsonNamingPolicy);
             using var content = new StringContent(jsonData ?? string.Empty, Encoding.UTF8, "application/json");
             using var request = CreateRequestMessage(HttpMethod.Patch, fullUrl, opt?.Headers, content);
-            using var response = await SendCoreAsync(request, cancellation, opt: opt).ConfigureAwait(false);
-            return await ConvertResponseResult<T>(response, fullUrl, cancellation).ConfigureAwait(false);
+            return await SendForResultAsync<T>(request, fullUrl, opt, cancellation).ConfigureAwait(false);
         }
 
         public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation = default)
@@ -254,7 +199,16 @@ namespace Common.HttpClients
                 throw new ArgumentNullException(nameof(request));
             }
 
-            return await GetClient().SendAsync(request, cancellation).ConfigureAwait(false);
+            using var timeout = CreateRequestTimeout(cancellation);
+            try
+            {
+                return await GetClient().SendAsync(request, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (HttpFallback.ShouldHandle(ex) || ex is IOException)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return HttpFallback.CreateResponse();
+            }
         }
 
         public async Task<IHttpResult<DownloadResult>> DownloadFileAsync(string url, string filePath, HttpSendOptions? opt = null,
@@ -262,65 +216,151 @@ namespace Common.HttpClients
         {
             var fullUrl = QueryStringBuilder.AppendQuery(url, opt?.Query);
             using var request = CreateRequestMessage(HttpMethod.Get, fullUrl, opt?.Headers);
-            request.Options.Set(HttpClientRequestOptionKeys.SkipResponseBodyAudit, true);
-            var response = await SendCoreAsync(request, cancellation, HttpCompletionOption.ResponseHeadersRead, opt)
-                .ConfigureAwait(false);
+            return await SendForResultAsync<DownloadResult>(request, fullUrl, opt, cancellation,
+                (response, token) => SaveFileAsync(response, filePath, token)).ConfigureAwait(false);
+        }
 
-            var isFallback = IsFallbackResponse(response);
-            var statusCode = response.StatusCode;
+        private CancellationTokenSource CreateRequestTimeout(CancellationToken cancellation)
+        {
+            // Polly 在收到响应头后即退出，外层令牌还需覆盖审计、缓冲和下载。
+            var duration = TimeSpan.FromSeconds(GetOptions().Timeout);
+            var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(duration);
+            return timeout;
+        }
 
+        private async Task<IHttpResult<T>> SendForResultAsync<T>(HttpRequestMessage request, string url,
+            HttpSendOptions? opt, CancellationToken cancellation,
+            Func<HttpResponseMessage, CancellationToken, Task<T>>? readStream = null)
+        {
+            using var timeout = CreateRequestTimeout(cancellation);
+            var token = timeout.Token;
+            var completion = HttpCompletionOption.ResponseContentRead;
+            if (readStream != null)
+            {
+                request.Options.Set(HttpClientRequestOptionKeys.SkipResponseBodyAudit, true);
+                completion = HttpCompletionOption.ResponseHeadersRead;
+            }
+
+            HttpResponseMessage? response = null;
             try
             {
-                if (!response.IsSuccessStatusCode)
+                response = await SendCoreAsync(request, token, completion, opt).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (readStream == null || !response.IsSuccessStatusCode)
                 {
-                    var errorContent = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-                    _logger.LogError("API:{Url} error: {StatusCode} - {ErrorContent}", fullUrl, (int)statusCode, errorContent);
-                    response.Dispose();
-                    return HttpResult<DownloadResult>.Fail(errorContent, statusCode, errorContent, isFallback);
+                    return await ConvertResponseResult<T>(response, url, token).ConfigureAwait(false);
                 }
 
-                var directory = Path.GetDirectoryName(filePath);
-                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                var data = await readStream(response, token).ConfigureAwait(false);
+                var statusCode = response.StatusCode;
+                // 返回流时由调用方释放响应，文件下载和其余路径均在此处释放。
+                if (data is ResponseStream)
                 {
-                    Directory.CreateDirectory(directory);
+                    response = null;
                 }
+                return HttpResult<T>.Success(data, statusCode, null);
+            }
+            // 已收到响应后还可能写入本地文件，不能将磁盘异常一并降级。
+            catch (Exception ex) when (HttpFallback.ShouldHandle(ex) || (response == null && ex is IOException))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return HttpFallback.CreateResult<T>();
+            }
+            finally
+            {
+                response?.Dispose();
+            }
+        }
 
-                // 先写临时文件再整体替换：失败时不破坏调用方在目标路径已有的文件
-                var tempFilePath = filePath + ".downloading";
+        private static async Task<Stream> OpenResponseStreamAsync(HttpResponseMessage response, CancellationToken token)
+        {
+            var stream = await ReadBodyStreamAsync(response, token).ConfigureAwait(false);
+            return new ResponseStream(stream, response);
+        }
+
+        private static async Task<Stream> ReadBodyStreamAsync(HttpResponseMessage response, CancellationToken token)
+        {
+            try
+            {
+                var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return stream;
+            }
+            catch (IOException ex)
+            {
+                throw new HttpRequestException("打开响应流失败", ex);
+            }
+        }
+
+        private async Task<DownloadResult> SaveFileAsync(HttpResponseMessage response, string filePath, CancellationToken token)
+        {
+            var directory = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            // 同目录独占创建，只有成功创建之后才有权清理该文件。
+            var tempPath = Path.Combine(directory ?? string.Empty, $"{Guid.NewGuid():N}.downloading");
+            var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+            try
+            {
                 long fileSize;
-                await using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920,
-                                 true))
+                await using (file.ConfigureAwait(false))
                 {
-                    await using var httpStream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                    await httpStream.CopyToAsync(fileStream, cancellation).ConfigureAwait(false);
-                    fileSize = fileStream.Length;
+                    var source = await ReadBodyStreamAsync(response, token).ConfigureAwait(false);
+                    await CopyDownloadAsync(source, file, token).ConfigureAwait(false);
+                    fileSize = file.Length;
                 }
 
-                response.Dispose();
-
-                File.Move(tempFilePath, filePath, true);
-                return HttpResult<DownloadResult>.Success(new DownloadResult { FilePath = filePath, FileSize = fileSize }, statusCode,
-                    null);
+                token.ThrowIfCancellationRequested();
+                File.Move(tempPath, filePath, true);
+                return new DownloadResult { FilePath = filePath, FileSize = fileSize };
             }
             catch
             {
-                response.Dispose();
-
-                // 只清理本次产生的临时文件，不动调用方在目标路径已有的文件
                 try
                 {
-                    var tempFilePath = filePath + ".downloading";
-                    if (File.Exists(tempFilePath))
-                    {
-                        File.Delete(tempFilePath);
-                    }
+                    File.Delete(tempPath);
                 }
-                catch
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // 忽略清理失败
+                    _logger.LogWarning(ex, "清理下载临时文件失败");
                 }
 
                 throw;
+            }
+        }
+
+        private static async Task CopyDownloadAsync(Stream source, Stream destination, CancellationToken token)
+        {
+            var buffer = ArrayPool<byte>.Shared.Rent(81920);
+            try
+            {
+                while (true)
+                {
+                    int count;
+                    try
+                    {
+                        count = await source.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+                    }
+                    catch (IOException ex)
+                    {
+                        // 只将网络读取中断归为传输失败，磁盘写入错误保留原异常。
+                        throw new HttpRequestException("下载响应体中断", ex);
+                    }
+
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    await destination.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 
@@ -399,8 +439,7 @@ namespace Common.HttpClients
         }
 
         private Task<HttpResponseMessage> SendCoreAsync(HttpRequestMessage request, CancellationToken cancellation,
-                                                        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
-                                                        HttpSendOptions? opt = null)
+                                                        HttpCompletionOption completionOption, HttpSendOptions? opt)
         {
             // 每次请求现取客户端（工厂以 disposeHandler:false 包装，由工厂统一管理 handler 生命周期）；
             // 缓存客户端会使工厂的 handler 轮换失效，长驻服务将无法感知 DNS / 证书变更

@@ -217,25 +217,12 @@ namespace Common.HttpClients
 
                            // 仅在“无法得到真实响应”的异常路径上兜底；
                            // HTTP 5xx 是真实响应，应原样返回（由调用方按 StatusCode 判断）。
-                           if (args.Outcome.Exception is HttpRequestException or TaskCanceledException or TimeoutException
-                               or TimeoutRejectedException)
-                           {
-                               return ValueTask.FromResult(true);
-                           }
-
-                           return ValueTask.FromResult(false);
+                           return ValueTask.FromResult(HttpFallback.ShouldHandle(args.Outcome.Exception));
                        },
 
                        // 统一兜底为 503 降级响应（带 X-Fallback-Response 头），调用方按 IsSuccess / IsFallbackResponse 处理；
                        // 需要抛异常的调用方可对返回的 IHttpResult 调用 EnsureSuccess()。
-                       FallbackAction = args => Outcome.FromResultAsValueTask(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                                                                              {
-                                                                                  Content = new StringContent("Fallback: request failed."),
-                                                                                  Headers =
-                                                                                  {
-                                                                                      { HttpClientHeaderNames.FallbackResponse, "true" }
-                                                                                  }
-                                                                              })
+                       FallbackAction = _ => Outcome.FromResultAsValueTask(HttpFallback.CreateResponse())
                    };
         }
 

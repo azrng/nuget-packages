@@ -51,7 +51,7 @@ namespace Common.HttpClients
         public bool EnableLogRedaction { get; set; } = true;
 
         /// <summary>
-        /// 超时时间（秒）
+        /// 请求总超时（秒，默认 100），包含重试、响应体读取和文件下载。流式接口成功交付流后由调用方控制读取时间。
         /// </summary>
         public int Timeout { get; set; } = 100;
 

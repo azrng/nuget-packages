@@ -34,7 +34,7 @@ namespace Common.HttpClients
         string? RawBody { get; }
 
         /// <summary>
-        /// 是否为降级响应（请求失败后由 Polly Fallback 策略返回的合成响应）
+        /// 是否为客户端在超时、熔断、并发拒绝或传输中断时合成的 503 降级响应
         /// </summary>
         bool IsFallbackResponse { get; }
     }
