@@ -22,7 +22,7 @@ namespace Azrng.Core.Json.JsonConverters
         /// <param name="dateTimeFormat">日期时间格式</param>
         public JsonDateTimeConverter(string dateTimeFormat)
         {
-            this.DateTimeFormat = dateTimeFormat ?? throw new ArgumentNullException(nameof(dateTimeFormat)); ;
+            this.DateTimeFormat = dateTimeFormat ?? throw new ArgumentNullException(nameof(dateTimeFormat));
         }
 
         /// <summary>
@@ -32,8 +32,6 @@ namespace Azrng.Core.Json.JsonConverters
         /// <returns></returns>
         public override bool CanConvert(Type typeToConvert)
         {
-            // .net5以前，JsonConverterAttribute不支持处理有值的可空类型属性
-            // 所以需要编写可空类型日期时间的转换器
             return typeToConvert == typeof(DateTime) ||
                 typeToConvert == typeof(DateTime?) ||
                 typeToConvert == typeof(DateTimeOffset) ||
@@ -66,6 +64,44 @@ namespace Azrng.Core.Json.JsonConverters
             return new NullableDateTimeOffsetConverter(this.DateTimeFormat);
         }
 
+        private static DateTime? ReadDateTime(ref Utf8JsonReader reader, string format)
+        {
+            if (reader.TokenType != JsonTokenType.String)
+                throw new JsonException("期望 DateTime 字符串。");
+
+            if (format == "O" && reader.TryGetDateTime(out var iso))
+                return iso;
+
+            var text = reader.GetString();
+            if (string.IsNullOrEmpty(text))
+                return null;
+
+            if (DateTime.TryParseExact(text, format, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var value) ||
+                reader.TryGetDateTime(out value) || DateTime.TryParse(text, out value))
+                return value;
+
+            throw new JsonException("无法将字符串转换为 DateTime。");
+        }
+
+        private static DateTimeOffset? ReadDateTimeOffset(ref Utf8JsonReader reader, string format)
+        {
+            if (reader.TokenType != JsonTokenType.String)
+                throw new JsonException("期望 DateTimeOffset 字符串。");
+
+            if (format == "O" && reader.TryGetDateTimeOffset(out var iso))
+                return iso;
+
+            var text = reader.GetString();
+            if (string.IsNullOrEmpty(text))
+                return null;
+
+            if (DateTimeOffset.TryParseExact(text, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ||
+                reader.TryGetDateTimeOffset(out value) || DateTimeOffset.TryParse(text, out value))
+                return value;
+
+            throw new JsonException("无法将字符串转换为 DateTimeOffset。");
+        }
+
         /// <summary>
         /// DateTime转换器
         /// </summary>
@@ -80,17 +116,7 @@ namespace Azrng.Core.Json.JsonConverters
 
             public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
             {
-                if (reader.TryGetDateTime(out var value))
-                {
-                    return value;
-                }
-                var stringValue = reader.GetString();
-                if (string.IsNullOrEmpty(stringValue))
-                {
-                    throw new NotSupportedException("无法将空值转为DateTime");
-                }
-
-                return DateTime.Parse(stringValue);
+                return ReadDateTime(ref reader, format) ?? throw new JsonException("无法将空值转为 DateTime。");
             }
 
             public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options)
@@ -115,13 +141,7 @@ namespace Azrng.Core.Json.JsonConverters
 
             public override DateTime? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
             {
-                if (reader.TryGetDateTime(out var value))
-                {
-                    return value;
-                }
-
-                var stringValue = reader.GetString();
-                return string.IsNullOrEmpty(stringValue) ? null : DateTime.Parse(stringValue);
+                return ReadDateTime(ref reader, format);
             }
 
             public override void Write(Utf8JsonWriter writer, DateTime? value, JsonSerializerOptions options)
@@ -152,17 +172,7 @@ namespace Azrng.Core.Json.JsonConverters
 
             public override DateTimeOffset Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
             {
-                if (reader.TryGetDateTimeOffset(out var value))
-                {
-                    return value;
-                }
-
-                var stringValue = reader.GetString();
-                if (string.IsNullOrEmpty(stringValue))
-                {
-                    throw new NotSupportedException("无法将空值转为DateTimeOffset");
-                }
-                return DateTimeOffset.Parse(stringValue);
+                return ReadDateTimeOffset(ref reader, format) ?? throw new JsonException("无法将空值转为 DateTimeOffset。");
             }
 
             public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options)
@@ -187,13 +197,7 @@ namespace Azrng.Core.Json.JsonConverters
 
             public override DateTimeOffset? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
             {
-                if (reader.TryGetDateTimeOffset(out var value))
-                {
-                    return value;
-                }
-
-                var stringValue = reader.GetString();
-                return string.IsNullOrEmpty(stringValue) ? null : DateTimeOffset.Parse(stringValue);
+                return ReadDateTimeOffset(ref reader, format);
             }
 
             public override void Write(Utf8JsonWriter writer, DateTimeOffset? value, JsonSerializerOptions options)

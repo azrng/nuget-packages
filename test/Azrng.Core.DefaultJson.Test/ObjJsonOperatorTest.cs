@@ -66,7 +66,7 @@ public class ObjJsonOperatorTest
     {
         var user = new UserInfo { FirstName = "San", UserId = 22, IsAdmin = false };
         var result = _jsonSerializer.ToJson(user);
-        _testOutputHelper.WriteLine(result);
+        Assert.DoesNotContain("\"roles\"", result);
     }
 
     /// <summary>
@@ -79,7 +79,9 @@ public class ObjJsonOperatorTest
         var employee = new Employee { Name = "小钱", Manager = manager };
         manager.DirectReports = new List<Employee> { employee };
         var result = _jsonSerializer.ToJson(manager);
-        _testOutputHelper.WriteLine(result);
+        var copy = _jsonSerializer.ToObject<Employee>(result);
+        Assert.NotNull(copy);
+        Assert.Null(Assert.Single(copy.DirectReports).Manager);
     }
 
 
@@ -91,7 +93,7 @@ public class ObjJsonOperatorTest
     {
         var escapedJson = _jsonSerializer.ToJson("骚操作");
         _testOutputHelper.WriteLine(escapedJson);
-        Assert.Equal("骚操作", escapedJson);
+        Assert.Equal("\"骚操作\"", escapedJson);
     }
 
     /// <summary>

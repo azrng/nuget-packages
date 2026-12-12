@@ -8,39 +8,19 @@ namespace Azrng.Core.NewtonsoftJson.ContractResolvers
     /// </summary>
     public class JsonConverterLong : JsonConverter
     {
-        /// <summary>是否可以转换</summary>
-        /// <param name="objectType"></param>
-        /// <returns></returns>
-        public override bool CanConvert(Type objectType) => true;
+        private static readonly JsonConverters.LongToStringConverter Converter = new();
 
-        /// <summary>读json</summary>
-        /// <param name="reader"></param>
-        /// <param name="objectType"></param>
-        /// <param name="existingValue"></param>
-        /// <param name="serializer"></param>
-        /// <returns></returns>
-        public override object? ReadJson(
-            JsonReader reader,
-            Type objectType,
-            object? existingValue,
-            JsonSerializer serializer)
+        public override bool CanConvert(Type objectType) => objectType == typeof(long) || objectType == typeof(long?);
+
+        public override object? ReadJson(JsonReader reader, Type objectType, object? existingValue, JsonSerializer serializer)
         {
-            if ((reader.ValueType == null || reader.ValueType == typeof(long?)) && reader.Value == null)
+            if (reader.TokenType == JsonToken.Null && objectType == typeof(long?))
                 return null;
-            long.TryParse(reader.Value != null ? reader.Value.ToString() : "", out var result);
-            return result;
+
+            return Converter.ReadJson(reader, objectType, existingValue, serializer);
         }
 
-        /// <summary>写json</summary>
-        /// <param name="writer"></param>
-        /// <param name="value"></param>
-        /// <param name="serializer"></param>
         public override void WriteJson(JsonWriter writer, object? value, JsonSerializer serializer)
-        {
-            if (value == null)
-                writer.WriteValue(value);
-            else
-                writer.WriteValue(value?.ToString() ?? "");
-        }
+            => Converter.WriteJson(writer, value, serializer);
     }
 }

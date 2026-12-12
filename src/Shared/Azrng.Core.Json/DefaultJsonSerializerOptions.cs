@@ -1,5 +1,4 @@
 using Azrng.Core.Json.JsonConverters;
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -12,6 +11,52 @@ namespace Azrng.Core.Json
     /// </summary>
     public class DefaultJsonSerializerOptions
     {
+        private readonly Lazy<JsonSerializerOptions> _cloneWriteOptions;
+        private readonly Lazy<JsonSerializerOptions> _cloneReadOptions;
+        private readonly Lazy<JsonSerializerOptions> _readOptions;
+
+        /// <summary>创建默认选项，首次使用时按配置生成克隆和读取设置。</summary>
+        public DefaultJsonSerializerOptions()
+        {
+            _cloneWriteOptions = new(() => ForClone(JsonSerializeOptions));
+            _cloneReadOptions = new(() => ForClone(JsonDeserializeOptions));
+            _readOptions = new(CreateReadOptions);
+        }
+
+        internal JsonSerializerOptions CloneWriteOptions => _cloneWriteOptions.Value;
+
+        internal JsonSerializerOptions CloneReadOptions => _cloneReadOptions.Value;
+
+        private static JsonSerializerOptions ForClone(JsonSerializerOptions source)
+        {
+            var options = new JsonSerializerOptions(source) { DictionaryKeyPolicy = null };
+            // 展示格式可能截断时间精度或时区，克隆时使用框架的往返格式。
+            for (int i = options.Converters.Count - 1; i >= 0; i--)
+            {
+                if (options.Converters[i] is DateTimeToStringConverter or DateTimeOffsetToStringConverter or JsonDateTimeConverter)
+                    options.Converters.RemoveAt(i);
+            }
+
+            return options;
+        }
+
+        internal JsonSerializerOptions ReadOptions => _readOptions.Value;
+
+        private JsonSerializerOptions CreateReadOptions()
+        {
+            var options = JsonDeserializeOptions;
+            var fallback = JsonCompatibleConverter.DateTimeReader;
+            int index = options.Converters.IndexOf(fallback);
+            if (index < 0 || index == options.Converters.Count - 1)
+                return options;
+
+            // 兼容读取器只做兜底，不能抢先处理调用方追加的自定义格式。
+            var copy = new JsonSerializerOptions(options);
+            copy.Converters.Remove(fallback);
+            copy.Converters.Add(fallback);
+            return copy;
+        }
+
         /// <summary>
         /// 获取 json 序列化选项
         /// </summary>
@@ -26,8 +71,6 @@ namespace Azrng.Core.Json
         /// 创建反序列化JsonSerializerOptions
         /// </summary>
         /// <returns></returns>
-        [UnconditionalSuppressMessage("Trimming", "IL3050",
-            Justification = "JsonCompatibleConverter.EnumReader使用前已经判断RuntimeFeature.IsDynamicCodeSupported")]
         private static JsonSerializerOptions CreateJsonDeserializeOptions()
         {
             var options = CreateJsonSerializeOptions();

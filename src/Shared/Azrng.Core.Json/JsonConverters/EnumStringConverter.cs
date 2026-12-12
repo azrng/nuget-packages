@@ -11,6 +11,7 @@ namespace Azrng.Core.Json.JsonConverters
     {
         private readonly bool _isNullable;
 
+        /// <summary>创建当前枚举类型的转换器，指定能否读取空值。</summary>
         public EnumStringConverter(bool isNullType)
         {
             _isNullable = isNullType;
@@ -21,29 +22,19 @@ namespace Azrng.Core.Json.JsonConverters
         /// </summary>
         /// <param name="objectType"></param>
         /// <returns></returns>
-        public override bool CanConvert(Type objectType) => EnumStringConverterFactory.IsEnum(objectType);
+        public override bool CanConvert(Type objectType) => objectType == typeof(TEnum) && EnumStringConverterFactory.IsEnum(objectType);
 
-        // 从 json 中读取数据
-        // JSON => 值
-        // typeToConvert: 模型类属性/字段的类型
         public override TEnum? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
         {
-            // 读取 json
-            var value = reader.GetString();
-            if (value == null)
-            {
-                if (_isNullable) return default;
-                throw new ArgumentNullException(nameof(value));
-            }
+            if (reader.TokenType == JsonTokenType.Null && _isNullable)
+                return default;
 
-            // 是否为可空类型
-            var sourceType = EnumStringConverterFactory.GetSourceType(typeof(TEnum));
-            if (Enum.TryParse(sourceType, value, out var result))
-            {
-                return (TEnum)result!;
-            }
+            var sourceType = Nullable.GetUnderlyingType(typeof(TEnum)) ?? typeof(TEnum);
+            if (reader.TokenType == JsonTokenType.String &&
+                Enum.TryParse(sourceType, reader.GetString(), out var result) && result is TEnum parsed)
+                return parsed;
 
-            throw new InvalidOperationException($"{value} 值不在枚举 {typeof(TEnum).Name} 范围中");
+            throw new JsonException($"无法读取 {sourceType.Name} 枚举值。");
         }
 
         /// <summary>
@@ -54,14 +45,15 @@ namespace Azrng.Core.Json.JsonConverters
         /// <param name="options"></param>
         public override void Write(Utf8JsonWriter writer, TEnum? value, JsonSerializerOptions options)
         {
-            if (value == null) writer.WriteNullValue();
-            else writer.WriteStringValue(Enum.GetName(value.GetType(), value));
+            // 未命名值用数字字符串，组合标记用逗号分隔的名称，两者均可由 Enum.TryParse 还原。
+            writer.WriteStringValue(value?.ToString());
         }
     }
 
+    /// <summary>为枚举及其可空类型创建字符串转换器。</summary>
     public class EnumStringConverterFactory : JsonConverterFactory
     {
-        // 获取需要转换的类型
+        /// <summary>判断是否为枚举或可空枚举。</summary>
         public static bool IsEnum(Type objectType)
         {
             if (objectType.IsEnum) return true;
@@ -70,7 +62,7 @@ namespace Azrng.Core.Json.JsonConverters
             return sourceType is not null && sourceType.IsEnum;
         }
 
-        // 如果类型是可空类型，则获取原类型
+        /// <summary>获取原始枚举类型或可空类型的基础类型。</summary>
         public static Type? GetSourceType(Type typeToConvert)
         {
             if (typeToConvert.IsEnum) return typeToConvert;

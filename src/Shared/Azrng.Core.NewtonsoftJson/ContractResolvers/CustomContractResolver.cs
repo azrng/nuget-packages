@@ -13,7 +13,7 @@ namespace Azrng.Core.NewtonsoftJson.ContractResolvers
         /// <returns></returns>
         protected override JsonConverter? ResolveContractConverter(Type objectType)
         {
-            return objectType == typeof (long) ? new JsonConverterLong() : base.ResolveContractConverter(objectType);
+            return (objectType == typeof(long) || objectType == typeof(long?)) ? new JsonConverterLong() : base.ResolveContractConverter(objectType);
         }
     }
 }

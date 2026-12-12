@@ -14,6 +14,9 @@ namespace Azrng.Core.Json.JsonConverters
         /// </summary>
         public static JsonConverter EnumReader
         {
+#if NET7_0_OR_GREATER
+            [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("动态枚举转换需要运行时代码生成，请在 Native AOT 中使用源生成的枚举元数据。")]
+#endif
             get
             {
                 _stringEnumConverter ??= new JsonStringEnumConverter();

@@ -1,39 +1,52 @@
-﻿using Azrng.Core.Extension;
-using System.Diagnostics.CodeAnalysis;
-using System.Text.Encodings.Web;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Azrng.Core.Json.Utils
 {
+    /// <summary>独立于依赖注入配置的 JSON 工具。</summary>
     public static class JsonHelper
     {
-        /// <summary>
-        /// 序列化
-        /// </summary>
-        /// <param name="obj"></param>
-        /// <param name="serializerSettings"></param>
-        /// <returns></returns>
+        private static readonly DefaultJsonSerializerOptions Defaults = new();
+
+        /// <summary>序列化对象，同一对象中出现重复键时抛出 JsonException。</summary>
+        public static string Serialize(object obj, JsonSerializerOptions? serializerSettings = null)
+        {
+            return SerializeChecked(obj, serializerSettings ?? Defaults.JsonSerializeOptions);
+        }
+
         [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode",
             Justification =
                 "The 'JsonSerializer.IsReflectionEnabledByDefault' feature switch, which is set to false by default for trimmed .NET apps, ensures the JsonSerializer doesn't use Reflection.")]
         [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "See above.")]
-        public static string Serialize(object obj, JsonSerializerOptions? serializerSettings = null)
+        internal static string SerializeChecked<T>(T obj, JsonSerializerOptions options)
         {
-            if (serializerSettings is not null)
-                return JsonSerializer.Serialize(obj, serializerSettings);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(obj, options);
+            // 在最终 JSON 上检查映射后的键，覆盖嵌套字典，避免再次调用对象的属性访问器。
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = options.MaxDepth });
+            var names = new List<HashSet<string>>();
+            int depth = 0;
+            while (reader.Read())
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.StartObject:
+                        if (depth == names.Count)
+                            names.Add(new HashSet<string>(StringComparer.Ordinal));
+                        depth++;
+                        break;
+                    case JsonTokenType.EndObject:
+                        names[--depth].Clear();
+                        break;
+                    case JsonTokenType.PropertyName:
+                        var name = reader.GetString() ?? throw new JsonException();
+                        if (!names[depth - 1].Add(name))
+                            throw new JsonException($"同一 JSON 对象出现重复的键“{name}”。");
+                        break;
+                }
+            }
 
-            return JsonSerializer.Serialize(obj, new JsonSerializerOptions
-                                                 {
-                                                     // 属性名不区分大小写
-                                                     PropertyNameCaseInsensitive = true,
-                                                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase, // 启用驼峰格式
-                                                     DictionaryKeyPolicy = JsonNamingPolicy.CamelCase, // 启用驼峰格式
-                                                     Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // 关闭默认转义
-                                                     ReferenceHandler = ReferenceHandler.IgnoreCycles, // 忽略循环引用
-                                                     ReadCommentHandling = JsonCommentHandling.Skip, //跳过注释
-                                                     AllowTrailingCommas = true, // 允许尾随逗号
-                                                 });
+            return Encoding.UTF8.GetString(bytes);
         }
 
         /// <summary>
@@ -49,23 +62,9 @@ namespace Azrng.Core.Json.Utils
         [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "See above.")]
         public static T? Deserialize<T>(string? json, JsonSerializerOptions? serializerSettings = null)
         {
-            if (json.IsNullOrWhiteSpace())
-                return default;
-
-            if (serializerSettings is not null)
-                return JsonSerializer.Deserialize<T>(json, serializerSettings);
-
-            return JsonSerializer.Deserialize<T>(json, new JsonSerializerOptions
-                                                       {
-                                                           // 属性名不区分大小写
-                                                           PropertyNameCaseInsensitive = true,
-                                                           PropertyNamingPolicy = JsonNamingPolicy.CamelCase, // 启用驼峰格式
-                                                           DictionaryKeyPolicy = JsonNamingPolicy.CamelCase, // 启用驼峰格式
-                                                           Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // 关闭默认转义
-                                                           ReferenceHandler = ReferenceHandler.IgnoreCycles, // 忽略循环引用
-                                                           ReadCommentHandling = JsonCommentHandling.Skip, //跳过注释
-                                                           AllowTrailingCommas = true, // 允许尾随逗号
-                                                       });
+            return string.IsNullOrWhiteSpace(json)
+                ? default
+                : JsonSerializer.Deserialize<T>(json, serializerSettings ?? Defaults.ReadOptions);
         }
 
         /// <summary>
@@ -88,20 +87,20 @@ namespace Azrng.Core.Json.Utils
         }
 
         /// <summary>
-        /// 校验字符串是否是json字符串（通过try catch实现）
+        /// 校验完整 JSON 文档，不依赖反射元数据
         /// </summary>
         /// <param name="jsonString"></param>
         /// <returns></returns>
         public static bool IsJsonString(this string jsonString)
         {
-            if (string.IsNullOrEmpty(jsonString))
+            if (string.IsNullOrWhiteSpace(jsonString))
                 return false;
             try
             {
-                JsonSerializer.Deserialize<object>(jsonString);
+                using var document = JsonDocument.Parse(jsonString);
                 return true;
             }
-            catch
+            catch (JsonException)
             {
                 return false;
             }

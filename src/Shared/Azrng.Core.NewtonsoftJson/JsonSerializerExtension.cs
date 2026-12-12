@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Azrng.Core.NewtonsoftJson
 {
@@ -15,11 +16,10 @@ namespace Azrng.Core.NewtonsoftJson
         public static void ConfigureNewtonsoftJson(this IServiceCollection services,
                                                    Action<JsonNetSerializerOptions>? configureOptions = null)
         {
-            services.AddScoped<IJsonSerializer, NewtonsoftJsonSerializer>();
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IJsonSerializer, NewtonsoftJsonSerializer>());
+            var options = services.AddOptions<JsonNetSerializerOptions>();
             if (configureOptions is not null)
-                services.AddOptions<JsonNetSerializerOptions>().Configure(configureOptions);
-            else
-                services.AddOptions<JsonNetSerializerOptions>();
+                options.Configure(configureOptions);
         }
     }
 }

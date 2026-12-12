@@ -9,20 +9,20 @@
 - 支持自定义序列化配置
 - 支持处理不规范的 JSON 格式（如包含注释、尾随逗号等）
 - 提供对象深拷贝功能
-- 支持 AOT 和修剪兼容性
+- 支持通过源生成上下文在禁用反射的环境中使用
 
 ### 安装
 
 通过 NuGet 安装:
 
 ```
-Install-Package Azrng.Core.Json
+Install-Package Azrng.Core.Json -Version 1.3.2
 ```
 
 或通过 .NET CLI:
 
 ```
-dotnet add package Azrng.Core.Json
+dotnet add package Azrng.Core.Json --version 1.3.2
 ```
 
 ### 使用方法
@@ -32,7 +32,7 @@ dotnet add package Azrng.Core.Json
 在 `Program.cs` 或 `Startup.cs` 中注册服务：
 
 ```c#
-// 基本配置
+// 以下两种注册方式任选一种
 services.ConfigureDefaultJson();
 
 // 自定义配置
@@ -92,12 +92,12 @@ var clonedObj = JsonHelper.Clone(obj);
 
 该库包含以下内置转换器：
 
-- [LongToStringConverter]() - 长整型与字符串互转
-- [DateTimeConverter]() - DateTime 类型处理
-- [DateTimeOffsetConverter]() - DateTimeOffset 类型处理
-- [EnumStringConverter]() - 枚举与字符串互转
-- [NullableStringConverter]() - 可空字符串处理
-- [NullableStructConverterFactory]() - 可空结构体处理
+- `LongToStringConverter` - 长整型与字符串互转
+- `DateTimeToStringConverter` - DateTime 类型处理
+- `DateTimeOffsetToStringConverter` - DateTimeOffset 类型处理
+- `EnumStringConverterFactory` - 枚举与字符串互转
+- `NullableStringConverter` - 可空字符串处理
+- `NullableStructConverterFactory` - 可空结构体处理
 
 可以通过自定义配置添加这些转换器：
 
@@ -109,40 +109,32 @@ services.ConfigureDefaultJson(options =>
 });
 ```
 
-### 版本更新记录
+### 序列化与克隆
 
-* 1.3.1
-  * 更新包引用
-* 1.3.0
-  * 更新JsonHelper方法
-* 1.2.6
-  * 发布正式版
-* 1.2.6-beta2
-  * 引用.Net10正式包
-* 1.2.6-beta1
-  * 适配.Net10
-* 1.2.5
-  * 更新扩展方法Clone为JsonHelper的静态方法
-* 1.2.4
-  * 修复包引用问题
-* 1.2.3
-  * 修复ToJson报错问题
-* 1.2.2
-  * 更新IJsonSerializer中ToJson泛型约束
-* 1.2.1
-  * 修复null值情况下反序列化报错的问题
-* 1.2.0
-    * ConfigureDefaultJson支持设置自定义的序列化设置
-    * 支持反序列不规格json，比如包含注释、尾随逗号
-* 1.1.0
-    * 更新引用程序包
-    * 更新命名空间
-* 1.0.1-beta2
-    * 扩展注入的时候支持无参方式
-    * 增加对象深拷贝方法
+- 默认 `IJsonSerializer.ToJson` 将属性名和字典键转换为驼峰。若同一对象内的键映射到同名，例如 `Foo` 与 `foo`，则抛出 `System.Text.Json.JsonException`。不同对象可使用相同的键。
+- `Clone` 保留原始字典键，并绕过内置的时间展示格式。调用方自定义的转换器和忽略规则仍可能影响克隆结果。
+- 重复注册同一种实现时仍会依次执行配置委托。两个包同时注册时，单独解析 `IJsonSerializer` 得到最后注册的不同实现，解析 `IEnumerable<IJsonSerializer>` 可获取两者。
 
-* 1.0.1-beta1
-    * 增加序列化转换器LongToStringConverter
-    * 优化写法，调整目录
-* 1.0.0
-    * 基础的序列化包
+通过 `ConfigureDefaultJson` 追加的日期读取转换器优先于内置兼容读取器。自定义展示格式可能省略时区或毫秒，传输精确时间建议使用默认 ISO 格式。
+
+### 源生成和 Native AOT
+
+.NET 8 及以上禁用反射时，请注册包含所有根类型的源生成上下文。使用 `ToList<T>` 时也需登记 `List<T>`。
+
+```csharp
+services.ConfigureDefaultJson(options => options.PrependJsonSerializerContext(AppJsonContext.Default));
+
+[JsonSerializable(typeof(MyObject))]
+[JsonSerializable(typeof(List<MyObject>))]
+internal partial class AppJsonContext : JsonSerializerContext { }
+```
+
+`JsonHelper.IsJsonString` 可独立校验 JSON 语法。静态 `JsonHelper.Clone` 不接收上下文，禁用反射时请使用已注册上下文的 `IJsonSerializer.Clone`。动态创建泛型的 `EnumStringConverterFactory` 和 `NullableStructConverterFactory` 不建议在 Native AOT 中使用。
+
+### 1.3.2
+
+- 保留默认驼峰输出，遇到重复键抛出异常。克隆保留字典原键、时间精度和偏移。
+- 修复自定义日期格式、组合枚举、可空值转换及禁用反射时的 JSON 校验。
+- 同一序列化器多次注册只保留一个服务描述。
+
+查看[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.Core.Json/CHANGELOG.md)。

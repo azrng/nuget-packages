@@ -14,6 +14,26 @@ namespace Azrng.Core.NewtonsoftJson
         /// </summary>
         private static readonly IContractResolver _camelCaseResolver = new CamelCasePropertyNamesContractResolver();
 
+        private static readonly IContractResolver CloneResolver = new DefaultContractResolver
+        {
+            NamingStrategy = new CamelCaseNamingStrategy { OverrideSpecifiedNames = true }
+        };
+
+        internal static JsonSerializerSettings ForClone(JsonSerializerSettings source)
+        {
+            var settings = new JsonSerializerSettings(source)
+            {
+                Converters = source.Converters.Where(c => c is not IsoDateTimeConverter).ToList(),
+                DateFormatString = "O",
+                DateTimeZoneHandling = DateTimeZoneHandling.RoundtripKind
+            };
+            if (source.ContractResolver?.GetType() == typeof(CamelCasePropertyNamesContractResolver) ||
+                source.ContractResolver?.GetType() == typeof(ContractResolvers.CustomContractResolver))
+                settings.ContractResolver = CloneResolver;
+
+            return settings;
+        }
+
         /// <summary>
         /// 序列化设置
         /// </summary>

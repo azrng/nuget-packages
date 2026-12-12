@@ -1,5 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Azrng.Core.Json
 {
@@ -16,13 +16,10 @@ namespace Azrng.Core.Json
         public static void ConfigureDefaultJson(this IServiceCollection services,
                                                 Action<DefaultJsonSerializerOptions>? configureOptions = null)
         {
-            services.AddScoped<IJsonSerializer, SysTextJsonSerializer>();
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IJsonSerializer, SysTextJsonSerializer>());
+            var options = services.AddOptions<DefaultJsonSerializerOptions>();
             if (configureOptions is not null)
-                services.AddOptions<DefaultJsonSerializerOptions>().Configure(configureOptions);
-            else
-            {
-                services.AddOptions<DefaultJsonSerializerOptions>();
-            }
+                options.Configure(configureOptions);
         }
     }
 }
