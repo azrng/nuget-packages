@@ -4,6 +4,8 @@
 
 `AddRabbitMqEventBus` 接受配置委托或 `IConfigurationSection`。两者共用选项校验、连接工厂和事件总线注册。宿主通过 `IHostedService` 启动总线，业务代码通过 `IEventBus` 发布。两者使用同一实例。
 
+默认连接工厂优先使用 `ConnectionString`，通过 RabbitMQ.Client 的 `ConnectionFactory.Uri` 解析凭据、虚拟主机及 TLS 设置。未配置 URI 时读取分项参数。启动校验只检查格式，不连接代理，错误消息不包含 URI。
+
 后台循环通过 `IConnectionFactory` 创建并拥有连接。直接注入 `IConnection` 获取的是另一个由 DI 管理的连接。客户端自动恢复关闭，避免重复注册消费者。
 
 1. 声明持久化 direct 交换机。纯发布方到此即具备发布条件。

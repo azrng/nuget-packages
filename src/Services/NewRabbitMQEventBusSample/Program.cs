@@ -5,6 +5,7 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+// 本机默认连接只需队列名。其他环境可通过 RabbitMQ__ConnectionString 指定完整 AMQP 地址。
 builder.Services.AddRabbitMqEventBus(builder.Configuration.GetRequiredSection("RabbitMQ"))
     .AddAutoSubscription(Assembly.GetExecutingAssembly());
 

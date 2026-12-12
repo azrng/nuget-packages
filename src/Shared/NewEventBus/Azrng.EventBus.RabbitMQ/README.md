@@ -8,7 +8,31 @@ dotnet add package Azrng.EventBus.RabbitMQ --version 2.0.0
 
 ## 连接 RabbitMQ
 
-下面两种方式任选一种。不同服务使用不同的 `SubscriptionClientName`，同一服务的多个实例共享一个队列。纯发布方可以省略队列名。
+### 使用 AMQP 连接字符串
+
+在订阅项目的 `appsettings.json` 中配置连接和消费队列。以下示例使用本机开发账号，`%2F` 表示默认虚拟主机 `/`。
+
+```json
+{
+  "RabbitMQ": {
+    "ConnectionString": "amqp://guest:guest@localhost:5672/%2F",
+    "SubscriptionClientName": "inventory"
+  }
+}
+```
+
+连接字符串格式为 `amqp://用户名:密码@主机:端口/虚拟主机`，也支持 `amqps://`。虚拟主机名为 `orders` 时路径写作 `/orders`，密码中的 `@` 写作 `%40`。部署时可通过环境变量 `RabbitMQ__ConnectionString` 提供完整 URI，避免把真实凭据写进文件。
+
+若已有标准的 `ConnectionStrings:RabbitMQ`，可改用下面的委托注册，替换后文的配置节注册。无需手动注册连接工厂。
+
+```csharp
+builder.Services.AddRabbitMqEventBus(options =>
+{
+    options.ConnectionString = builder.Configuration.GetConnectionString("RabbitMQ")
+        ?? throw new InvalidOperationException("缺少 ConnectionStrings:RabbitMQ");
+    options.SubscriptionClientName = "inventory";
+}).AddSubscription<OrderCreated, OrderCreatedHandler>();
+```
 
 ### 在 appsettings.json 中分项配置
 
@@ -20,78 +44,53 @@ dotnet add package Azrng.EventBus.RabbitMQ --version 2.0.0
     "VirtualHost": "/",
     "UserName": "guest",
     "Password": "guest",
-    "SubscriptionClientName": "orders"
+    "SubscriptionClientName": "inventory"
   }
 }
 ```
 
-以上是本机开发默认值，使用默认连接时只需保留 `SubscriptionClientName`。连接远程实例时替换主机、AMQP 端口、虚拟主机和账号，密码可通过环境变量 `RabbitMQ__Password` 提供。
+省略 `ConnectionString` 时使用分项配置。若同时提供两种配置，连接字符串优先，队列名、交换机名和重试选项仍然有效。显式填写空白或无效 URI 会在启动时校验失败。
 
-### 使用 AMQP 连接字符串
+## 跨项目发布与订阅
 
-已有连接字符串时，在 `appsettings.json` 中使用 `ConnectionStrings:RabbitMQ`。下面的示例使用本机默认账号，`%2F` 表示默认虚拟主机 `/`。
-
-```json
-{
-  "ConnectionStrings": {
-    "RabbitMQ": "amqp://guest:guest@localhost:5672/%2F"
-  },
-  "RabbitMQ": {
-    "SubscriptionClientName": "orders"
-  }
-}
-```
-
-带账号的格式为 `amqp://用户名:密码@主机:端口/虚拟主机`。例如虚拟主机名为 `orders` 时路径写作 `/orders`，密码中的 `@` 写作 `%40`。部署时可通过环境变量 `ConnectionStrings__RabbitMQ` 提供完整 URI，避免把真实凭据写进文件。
-
-**使用连接字符串时需要额外注册连接工厂。** 2.0.0 不会自动读取 `RabbitMQ:ConnectionString`。在下方 `Program.cs` 的 `CreateBuilder` 之后、`AddRabbitMqEventBus` 之前插入这段代码。连接参数由 URI 提供，队列名等总线选项仍从 `RabbitMQ` 节读取。
+订单服务发布 `OrderCreated`，库存服务订阅并执行处理器。两个项目都安装本包，连接同一个 RabbitMQ 虚拟主机，并使用相同的交换机，默认是 `direct_exchange`。路由键取事件类名，建议将以下事件类型放在两边共同引用的契约项目中。契约项目只需引用 `Azrng.EventBus.Core`。
 
 ```csharp
-var uri = builder.Configuration.GetConnectionString("RabbitMQ")
-    ?? throw new InvalidOperationException("缺少 ConnectionStrings:RabbitMQ");
-
-builder.Services.AddSingleton<RabbitMQ.Client.IConnectionFactory>(
-    new RabbitMQ.Client.ConnectionFactory
-    {
-        Uri = new Uri(uri),
-        DispatchConsumersAsync = true,
-        AutomaticRecoveryEnabled = false // 由事件总线负责重连
-    });
-```
-
-## 订阅事件
-
-在 `Program.cs` 中注册事件总线和处理器。以下示例使用分项配置。
-
-```csharp
-using Azrng.EventBus.Core.Abstractions;
 using Azrng.EventBus.Core.Events;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 
-var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddRabbitMqEventBus(builder.Configuration.GetRequiredSection("RabbitMQ"))
-    .AddSubscription<OrderCreated, OrderCreatedHandler>();
-
-var app = builder.Build();
-app.MapPost("/orders/{id:int}", async (int id, IEventBus bus, CancellationToken ct) =>
-{
-    await bus.PublishAsync(new OrderCreated { OrderId = id }, ct);
-    return Results.Accepted();
-});
-app.Run();
+namespace Contracts;
 
 public sealed class OrderCreated : IntegrationEvent
 {
     public int OrderId { get; init; }
 }
+```
+
+### 库存服务订阅
+
+使用上面的订阅配置，在库存服务的 `Program.cs` 注册处理器。示例使用 .NET Generic Host，普通控制台项目还需引用 `Microsoft.Extensions.Hosting`。可以在处理器构造函数中注入业务服务，在 `Handle` 中调用它。
+
+首次部署时先启动库存服务，等队列和绑定创建完成后再发布。此后即使库存服务暂时离线，消息也能进入已绑定的持久化队列，等服务重启后继续处理。
+
+```csharp
+using Azrng.EventBus.Core.Abstractions;
+using Contracts;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddRabbitMqEventBus(builder.Configuration.GetRequiredSection("RabbitMQ"))
+    .AddSubscription<OrderCreated, OrderCreatedHandler>();
+await builder.Build().RunAsync();
 
 public sealed class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger)
     : IIntegrationEventHandler<OrderCreated>
 {
     public Task Handle(OrderCreated message, CancellationToken cancellationToken)
     {
-        logger.LogInformation("收到订单事件 {OrderId}", message.OrderId);
+        logger.LogInformation("库存服务收到订单 {OrderId}，事件 {EventId}", message.OrderId, message.Id);
         return Task.CompletedTask;
     }
 }
@@ -99,20 +98,42 @@ public sealed class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger)
 
 处理器较多时，可以将 `.AddSubscription<...>()` 换成 `.AddAutoSubscription(typeof(OrderCreatedHandler).Assembly)`。不要重复注册同一处理器。需要自定义 JSON 时，在构建器上调用 `.ConfigureJsonOptions(...)`。
 
-## 只发布事件
+### 订单服务只发布
 
-未注册任何订阅时只声明业务交换机，无需队列名。使用连接字符串时保留上面的连接工厂注册，随后调用 `builder.Services.AddRabbitMqEventBus(_ => { });` 即可。使用分项配置时可以直接指定主机。
+订单服务的 `appsettings.json` 只需提供连接信息。没有订阅时只声明业务交换机。
 
-```csharp
-builder.Services.AddRabbitMqEventBus(options => options.HostName = "localhost");
+```json
+{
+  "RabbitMQ": {
+    "ConnectionString": "amqp://guest:guest@localhost:5672/%2F"
+  }
+}
 ```
 
-在宿主启动后注入 `IEventBus` 并调用 `await bus.PublishAsync(message, cancellationToken)`。首次部署时应先启动订阅方，确保目标队列和绑定已创建。
+在 ASP.NET Core 项目的 `Program.cs` 中注册总线并发布事件。
+
+```csharp
+using Azrng.EventBus.Core.Abstractions;
+using Contracts;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddRabbitMqEventBus(builder.Configuration.GetRequiredSection("RabbitMQ"));
+
+var app = builder.Build();
+app.MapPost("/orders/{id:int}", async (int id, IEventBus bus, CancellationToken ct) =>
+{
+    var message = new OrderCreated { OrderId = id };
+    await bus.PublishAsync(message, ct);
+    return Results.Accepted(value: new { EventId = message.Id });
+});
+app.Run();
+```
+
+向订单服务发送 `POST /orders/123`，可在库存服务日志中核对订单号和响应中的事件 ID。若通知服务也要收到同一事件，给它设置独立的 `SubscriptionClientName`。同名队列的多个实例会分摊消息。
 
 - 成功表示代理已确认且消息未被退回。消费者可能还没有处理这条消息。
 - 没有队列匹配时抛出 `InvalidOperationException`，包含路由键、消息 ID 和退信原因。未路由不会自动重试。
 - 临时故障会按配置重试。确认丢失、超时、断线或停机重投可能造成重复处理，请按事件 `Id` 做幂等控制。调用方取消不保证撤回已发送的消息。
-- 路由键是事件类型的简单名称。发布方与消费方需保持类型名、消息结构和交换机一致。
 
 ## 配置
 
@@ -120,6 +141,7 @@ builder.Services.AddRabbitMqEventBus(options => options.HostName = "localhost");
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
+| ConnectionString | 未设置 | AMQP 或 AMQPS URI，优先于以下五个连接参数 |
 | HostName / Port | localhost / 5672 | RabbitMQ 主机与 AMQP 端口 |
 | VirtualHost | / | 虚拟主机 |
 | UserName / Password | guest / guest | 仅用于本地开发 |
@@ -134,7 +156,7 @@ builder.Services.AddRabbitMqEventBus(options => options.HostName = "localhost");
 
 ## 2.0.0 变更
 
-发布等待确认，未路由抛异常。交换机持久化，连接、通道或消费者中断后重建。新增配置节注册、纯发布模式和预取控制，默认按消费队列隔离死信资源。多处理器改为串行执行。
+发布等待确认，未路由抛异常。交换机持久化，连接、通道或消费者中断后重建。新增连接字符串、配置节注册、纯发布模式和预取控制，默认按消费队列隔离死信资源。多处理器改为串行执行。
 
 **部署前请确认资源名称。** 现有同名非持久化交换机或参数不同的队列会触发 406。本包不会迁移或删除已有资源，建议为新部署使用一组匹配的新名称。
 

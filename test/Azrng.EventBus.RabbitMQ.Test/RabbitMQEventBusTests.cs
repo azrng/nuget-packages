@@ -47,7 +47,65 @@ public class RabbitMQEventBusTests
         Assert.Equal("orders.dlx", options.DeadLetterExchangeName);
         Assert.Equal("custom", options.DeadLetterQueueName);
         Assert.Equal(5678, options.Port);
+        Assert.Equal(5678, Assert.IsType<ConnectionFactory>(provider.GetRequiredService<IConnectionFactory>()).Port);
         Assert.NotNull(provider.GetRequiredService<IEventBus>());
+    }
+
+    [Fact]
+    public void ConnectionStringFromSectionOverridesOnlyConnectionFields()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RabbitMQ:ConnectionString"] = "amqp://orders:p%40ss@mq.example.com:5678/%2Forders",
+            ["RabbitMQ:HostName"] = "",
+            ["RabbitMQ:Port"] = "0",
+            ["RabbitMQ:SubscriptionClientName"] = "inventory",
+            ["RabbitMQ:ExchangeName"] = "events"
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddRabbitMqEventBus(config.GetRequiredSection("RabbitMQ")).AddSubscription<IntegrationEvent, Handler>();
+        using var provider = services.BuildServiceProvider();
+        var factory = Assert.IsType<ConnectionFactory>(provider.GetRequiredService<IConnectionFactory>());
+        Assert.Equal("mq.example.com", factory.HostName);
+        Assert.Equal(5678, factory.Port);
+        Assert.Equal("/orders", factory.VirtualHost);
+        Assert.Equal("orders", factory.UserName);
+        Assert.Equal("p@ss", factory.Password);
+        Assert.True(factory.DispatchConsumersAsync);
+        Assert.False(factory.AutomaticRecoveryEnabled);
+        var options = provider.GetRequiredService<IOptions<RabbitmqEventBusOptions>>().Value;
+        Assert.Equal("inventory.dlq", options.DeadLetterQueueName);
+        Assert.Equal("events", options.ExchangeName);
+    }
+
+    [Fact]
+    public void ConnectionStringFromDelegateSupportsAmqps()
+    {
+        var services = new ServiceCollection();
+        services.AddRabbitMqEventBus(o => o.ConnectionString = "amqps://mq.example.com/%2F");
+        using var provider = services.BuildServiceProvider();
+        var factory = Assert.IsType<ConnectionFactory>(provider.GetRequiredService<IConnectionFactory>());
+        Assert.True(factory.Ssl.Enabled);
+        Assert.Equal(5671, factory.Port);
+        Assert.Equal("/", factory.VirtualHost);
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("mq.example.com")]
+    [InlineData("http://mq.example.com")]
+    [InlineData("amqp:///")]
+    [InlineData("amqp://mq.example.com:0")]
+    [InlineData("amqp://user:secret@mq.example.com/a/b")]
+    public void RejectsInvalidConnectionStringWithoutExposingCredentials(string value)
+    {
+        var services = new ServiceCollection();
+        services.AddRabbitMqEventBus(o => o.ConnectionString = value);
+        using var provider = services.BuildServiceProvider();
+        var error = Assert.Throws<OptionsValidationException>(() =>
+            provider.GetRequiredService<IOptions<RabbitmqEventBusOptions>>().Value);
+        Assert.Contains("ConnectionString", error.Message);
+        Assert.DoesNotContain("secret", error.ToString());
     }
 
     [Fact]

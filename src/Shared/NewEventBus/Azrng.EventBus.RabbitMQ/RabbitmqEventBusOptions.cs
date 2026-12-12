@@ -6,6 +6,12 @@
 public class RabbitmqEventBusOptions
 {
     /// <summary>
+    /// AMQP 或 AMQPS 连接 URI。默认未设置，使用分项配置。
+    /// 设置后覆盖 HostName、Port、VirtualHost、UserName 和 Password，格式错误时启动校验失败。
+    /// </summary>
+    public string? ConnectionString { get; set; }
+
+    /// <summary>
     /// host 地址
     /// </summary>
     public string HostName { get; set; } = "localhost";

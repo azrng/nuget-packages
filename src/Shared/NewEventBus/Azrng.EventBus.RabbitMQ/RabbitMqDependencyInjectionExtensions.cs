@@ -30,7 +30,9 @@ public static class RabbitMqDependencyInjectionExtensions
         services.AddLogging();
         services.AddOptions<RabbitmqEventBusOptions>()
             .Configure(action)
-            .Validate(o => !string.IsNullOrWhiteSpace(o.HostName) && o.Port is > 0 and <= 65535,
+            .Validate(o => o.ConnectionString is null || IsValidConnectionString(o.ConnectionString),
+                "ConnectionString 必须是包含主机名的 amqp:// 或 amqps:// URI，请检查端口和虚拟主机编码")
+            .Validate(o => o.ConnectionString is not null || (!string.IsNullOrWhiteSpace(o.HostName) && o.Port is > 0 and <= 65535),
                 "HostName 不能为空，Port 必须在 1 到 65535 之间")
             .Validate(o => o.RetryCount >= 0 && o.PrefetchCount > 0, "RetryCount 不能为负数，PrefetchCount 必须大于 0")
             .Validate(o => !string.IsNullOrWhiteSpace(o.ExchangeName), "ExchangeName 不能为空")
@@ -44,22 +46,29 @@ public static class RabbitMqDependencyInjectionExtensions
                 "死信交换机和死信队列名称不能为空，且不能与对应业务资源同名")
             .ValidateOnStart();
 
-        // IConnection 注册保留兼容（供用户直接注入）；事件总线自身通过工厂在每次重连时新建连接。
-        // 不启用 AutomaticRecoveryEnabled：断线恢复由 RabbitMQEventBus 消费循环统一负责，
-        // 避免客户端自动重放消费者与总线重建消费 channel 叠加造成重复消费
+        // 断线恢复由事件总线统一负责，避免客户端自动重放与总线重建消费者叠加。
         services.TryAddSingleton<IConnectionFactory>(sp =>
         {
             var config = sp.GetRequiredService<IOptions<RabbitmqEventBusOptions>>().Value;
-            return new ConnectionFactory
-                   {
-                       HostName = config.HostName,
-                       DispatchConsumersAsync = true,
-                       VirtualHost = config.VirtualHost,
-                       UserName = config.UserName,
-                       Password = config.Password,
-                       Port = config.Port,
-                       AutomaticRecoveryEnabled = false
-                   };
+            var factory = new ConnectionFactory
+            {
+                DispatchConsumersAsync = true,
+                AutomaticRecoveryEnabled = false
+            };
+            if (config.ConnectionString is not null)
+            {
+                factory.Uri = new Uri(config.ConnectionString);
+            }
+            else
+            {
+                factory.HostName = config.HostName;
+                factory.VirtualHost = config.VirtualHost;
+                factory.UserName = config.UserName;
+                factory.Password = config.Password;
+                factory.Port = config.Port;
+            }
+
+            return factory;
         });
         services.TryAddSingleton<IConnection>(sp =>
             sp.GetRequiredService<IConnectionFactory>().CreateConnection());
@@ -69,6 +78,26 @@ public static class RabbitMqDependencyInjectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<RabbitMQEventBus>());
 
         return new EventBusBuilder(services);
+    }
+
+    private static bool IsValidConnectionString(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("amqp" or "amqps") ||
+            uri.Host.Length == 0 || uri.Port == 0 || uri.Fragment.Length > 0 || !uri.IsWellFormedOriginalString())
+        {
+            return false;
+        }
+
+        // 让客户端校验用户名、密码和虚拟主机的编码，不把可能含凭据的原始异常带到启动日志。
+        try
+        {
+            _ = new ConnectionFactory { Uri = uri };
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException)
+        {
+            return false;
+        }
     }
 
     private class EventBusBuilder(IServiceCollection services) : IEventBusBuilder

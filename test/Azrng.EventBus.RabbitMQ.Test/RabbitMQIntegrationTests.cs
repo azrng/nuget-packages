@@ -12,6 +12,39 @@ namespace Azrng.EventBus.RabbitMQ.Test;
 public class RabbitMQIntegrationTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    private static string TestUri => Environment.GetEnvironmentVariable("AZRNG_RABBITMQ_TEST_URI")
+                                     ?? throw new InvalidOperationException("未配置 RabbitMQ 测试实例");
+
+    [BrokerFact]
+    public async Task PublisherOnlyServiceDeliversToSeparateSubscriberUsingConnectionString()
+    {
+        await using var subscriber = new TestApp();
+        await subscriber.StartAsync();
+        // 先确认订阅项目的队列和绑定已就绪，再从另一个服务容器发布。
+        await subscriber.Bus.PublishAsync(new Good()).WaitAsync(Timeout);
+
+        var services = new ServiceCollection();
+        services.AddRabbitMqEventBus(o =>
+        {
+            o.ConnectionString = TestUri;
+            o.ExchangeName = subscriber.Queue + ".exchange";
+            o.RetryCount = 0;
+        });
+        await using var publisher = services.BuildServiceProvider(true);
+        var host = publisher.GetRequiredService<IHostedService>();
+        await host.StartAsync(default);
+        try
+        {
+            var message = new Good();
+            await publisher.GetRequiredService<IEventBus>().PublishAsync(message).WaitAsync(Timeout);
+            await UntilAsync(() => subscriber.State.Handled.Contains(message.Id));
+            Assert.Equal(1u, subscriber.Admin.ConsumerCount(subscriber.Queue));
+        }
+        finally
+        {
+            await host.StopAsync(default).WaitAsync(Timeout);
+        }
+    }
 
     [BrokerFact]
     public async Task ColdStartAndConcurrentPublishesCorrelateReturns()
@@ -50,7 +83,7 @@ public class RabbitMQIntegrationTests
     [BrokerFact]
     public async Task StopReleasesConnectionAndReturnsInterruptedDelivery()
     {
-        await using var app = new TestApp();
+        await using var app = new TestApp(trackConnection: true);
         await app.StartAsync();
         await app.Bus.PublishAsync(new Slow());
         await app.State.Started.Task.WaitAsync(Timeout);
@@ -63,7 +96,7 @@ public class RabbitMQIntegrationTests
     [BrokerFact]
     public async Task RecoversAfterConnectionLossAndBrokerCancellation()
     {
-        await using var app = new TestApp();
+        await using var app = new TestApp(trackConnection: true);
         await app.StartAsync();
         await app.Bus.PublishAsync(new Good());
         await UntilAsync(() => app.State.Handled.Count == 1);
@@ -111,11 +144,11 @@ public class RabbitMQIntegrationTests
         public IHostedService Host => _provider.GetRequiredService<IHostedService>();
         public IEventBus Bus => _provider.GetRequiredService<IEventBus>();
 
-        public TestApp()
+        public TestApp(bool trackConnection = false)
         {
             var factory = new ConnectionFactory
             {
-                Uri = new Uri(Environment.GetEnvironmentVariable("AZRNG_RABBITMQ_TEST_URI")!),
+                Uri = new Uri(TestUri),
                 DispatchConsumersAsync = true,
                 AutomaticRecoveryEnabled = false
             };
@@ -127,6 +160,7 @@ public class RabbitMQIntegrationTests
             services.AddScoped<BusyResource>();
             services.AddRabbitMqEventBus(o =>
             {
+                o.ConnectionString = TestUri;
                 o.SubscriptionClientName = Queue;
                 o.ExchangeName = Queue + ".exchange";
                 o.DeadLetterExchangeName = Queue + ".dlx";
@@ -138,9 +172,13 @@ public class RabbitMQIntegrationTests
             .AddSubscription<Bad, Failing>()
             .AddSubscription<Bad, LastBad>()
             .AddSubscription<Slow, Blocking>();
-            var tracking = new Mock<IConnectionFactory>();
-            tracking.Setup(f => f.CreateConnection()).Returns(() => Connection = factory.CreateConnection());
-            services.AddSingleton(tracking.Object);
+            if (trackConnection)
+            {
+                var tracking = new Mock<IConnectionFactory>();
+                tracking.Setup(f => f.CreateConnection()).Returns(() => Connection = factory.CreateConnection());
+                services.AddSingleton(tracking.Object);
+            }
+
             _provider = services.BuildServiceProvider(true);
         }
 
