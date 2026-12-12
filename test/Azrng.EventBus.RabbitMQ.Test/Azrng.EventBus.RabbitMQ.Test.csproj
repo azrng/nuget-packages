@@ -14,5 +14,6 @@
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="9.0.1" Condition="'$(TargetFramework)' == 'net9.0'" />
     <ProjectReference Include="../../src/Shared/NewEventBus/Azrng.EventBus.RabbitMQ/Azrng.EventBus.RabbitMQ.csproj" />
+    <ProjectReference Include="../../src/Shared/NewEventBus/Azrng.EventBus.InMemory/Azrng.EventBus.InMemory.csproj" />
   </ItemGroup>
 </Project>

@@ -10,7 +10,7 @@ namespace Azrng.EventBus.RabbitMQ;
 /// <summary>
 /// RabbitMQ 事件总线，由宿主管理连接及消费生命周期。
 /// </summary>
-public sealed class RabbitMQEventBus : EventBusBase, IEventBus, IDisposable, IHostedService
+public sealed class RabbitMQEventBus : EventBusBase, IDistributedEventBus, IDisposable, IHostedService
 {
     private readonly ResiliencePipeline _pipeline;
     private readonly IServiceProvider _serviceProvider;

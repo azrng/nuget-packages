@@ -14,6 +14,39 @@ namespace Azrng.EventBus.RabbitMQ.Test;
 public class RabbitMQEventBusTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DualBusShouldRequireExplicitSelectionAndKeepPublisherOnlyQueueOptional(bool localFirst)
+    {
+        var services = new ServiceCollection();
+        void RegisterLocal() => services.AddInMemoryEventBus()
+            .ConfigureJsonOptions(options => options.WriteIndented = true)
+            .AddSubscription<IntegrationEvent, Handler>();
+
+        if (localFirst)
+        {
+            RegisterLocal();
+        }
+
+        services.AddRabbitMqEventBus(o => o.SubscriptionClientName = string.Empty);
+        if (!localFirst)
+        {
+            RegisterLocal();
+        }
+
+        using var provider = services.BuildServiceProvider(true);
+        var error = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<IEventBus>());
+        Assert.Contains(nameof(ILocalEventBus), error.Message);
+        Assert.Contains(nameof(IDistributedEventBus), error.Message);
+        Assert.NotNull(provider.GetRequiredService<ILocalEventBus>());
+        Assert.Same(provider.GetRequiredService<IHostedService>(), provider.GetRequiredService<IDistributedEventBus>());
+        var remote = provider.GetRequiredService<IOptions<EventBusSubscriptionInfo>>().Value;
+        Assert.Empty(remote.EventTypes);
+        Assert.False(remote.JsonSerializerOptions.WriteIndented);
+        Assert.Empty(provider.GetKeyedServices<IIntegrationEventHandler>(typeof(IntegrationEvent)));
+    }
+
+    [Theory]
     [InlineData("", 1, 1)]
     [InlineData("test", -1, 1)]
     [InlineData("test", 1, 0)]

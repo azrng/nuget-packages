@@ -77,6 +77,24 @@ public class EventBusBuilderExtensionsTests
     }
 
     [Fact]
+    public void AutoSubscriptionShouldRegisterAllContractsOnceAndSkipOpenTypes()
+    {
+        var services = new ServiceCollection();
+        var builder = new TestEventBusBuilder(services);
+        var assembly = typeof(MultiHandler).Assembly;
+        builder.AddAutoSubscription(assembly, assembly)
+            .AddAutoSubscription(assembly)
+            .AddSubscription<FirstMessage, MultiHandler>();
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetKeyedServices<IIntegrationEventHandler>(typeof(FirstMessage))
+            .Should().ContainSingle().Which.Should().BeOfType<MultiHandler>();
+        provider.GetKeyedServices<IIntegrationEventHandler>(typeof(SecondMessage))
+            .Should().ContainSingle().Which.Should().BeOfType<MultiHandler>();
+        services.Should().NotContain(d => d.IsKeyedService && d.KeyedImplementationType == typeof(OpenHandler<>));
+    }
+
+    [Fact]
     public void AddSubscription_ShouldThrow_WhenEventTypeNameCollidesAcrossNamespaces()
     {
         var services = new ServiceCollection();
@@ -107,6 +125,24 @@ public class EventBusBuilderExtensionsTests
         var action = () => provider.GetRequiredService<IOptions<EventBusSubscriptionInfo>>().Value;
 
         action.Should().NotThrow();
+        provider.GetKeyedServices<IIntegrationEventHandler>(typeof(TestEvent)).Should().ContainSingle();
+    }
+
+    private sealed class FirstMessage : IntegrationEvent;
+    private sealed class SecondMessage : IntegrationEvent;
+
+    private sealed class MultiHandler : IIntegrationEventHandler<FirstMessage>, IIntegrationEventHandler<SecondMessage>
+    {
+        public Task Handle(FirstMessage message, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task Handle(SecondMessage message, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        Task IIntegrationEventHandler.Handle(IntegrationEvent message, CancellationToken cancellationToken) =>
+            message is FirstMessage first ? Handle(first, cancellationToken) : Handle((SecondMessage)message, cancellationToken);
+    }
+
+    private sealed class OpenHandler<T> : IIntegrationEventHandler<T> where T : IntegrationEvent
+    {
+        public Task Handle(T message, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class TestEventBusBuilder(IServiceCollection services) : IEventBusBuilder

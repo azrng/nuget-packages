@@ -1,98 +1,54 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Text.Json;
 using Azrng.EventBus.Core.Abstractions;
 using Azrng.EventBus.Core.Events;
-using System.Reflection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
 public static class EventBusBuilderExtensions
 {
-    /// <summary>
-    /// 配置Json序列化选项
-    /// </summary>
-    /// <param name="eventBusBuilder"></param>
-    /// <param name="configure"></param>
-    /// <returns></returns>
+    /// <summary>配置当前总线的 JSON 序列化选项。本地事件直接传递原对象。</summary>
     public static IEventBusBuilder ConfigureJsonOptions(this IEventBusBuilder eventBusBuilder,
                                                         Action<JsonSerializerOptions> configure)
     {
-        eventBusBuilder.Services.Configure<EventBusSubscriptionInfo>(o => { configure(o.JsonSerializerOptions); });
-
+        ArgumentNullException.ThrowIfNull(configure);
+        var name = eventBusBuilder.IsLocal ? nameof(ILocalEventBus) : string.Empty;
+        eventBusBuilder.Services.Configure<EventBusSubscriptionInfo>(name, o => configure(o.JsonSerializerOptions));
         return eventBusBuilder;
     }
 
-    /// <summary>
-    /// 手动订阅
-    /// </summary>
-    /// <param name="eventBusBuilder"></param>
-    /// <typeparam name="T"></typeparam>
-    /// <typeparam name="Th"></typeparam>
-    /// <returns></returns>
+    /// <summary>显式订阅事件。相同总线上的同一事件和处理器组合只注册一次。</summary>
     public static IEventBusBuilder AddSubscription<T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
-        Th>(
-        this IEventBusBuilder eventBusBuilder)
+        Th>(this IEventBusBuilder eventBusBuilder)
         where T : IntegrationEvent
         where Th : class, IIntegrationEventHandler<T>
     {
-        // Use keyed services to register multiple handlers for the same event type
-        // the consumer can use IKeyedServiceProvider.GetKeyedService<IIntegrationEventHandler>(typeof(T)) to get all
-        // handlers for the event type.
-        eventBusBuilder.Services.AddKeyedTransient<IIntegrationEventHandler, Th>(typeof(T));
-
-        eventBusBuilder.Services.Configure<EventBusSubscriptionInfo>(o =>
-        {
-            // Keep track of all registered event types and their name mapping. We send these event types over the message bus
-            // and we don't want to do Type.GetType, so we keep track of the name mapping here.
-
-            // This list will also be used to subscribe to events from the underlying message broker implementation.
-            RegisterEventType(o, typeof(T));
-        });
-
+        RegisterHandler(eventBusBuilder, typeof(T), typeof(Th));
         return eventBusBuilder;
     }
 
-    /// <summary>
-    /// 自动订阅
-    /// </summary>
-    /// <param name="eventBusBuilder"></param>
-    /// <param name="assemblies"></param>
-    /// <returns></returns>
-    [UnconditionalSuppressMessage("Trimming", "IL2026:GetTypes",
-        Justification = "自动订阅需要反射扫描程序集，修剪/AOT 场景请改用 AddSubscription 显式订阅。")]
-    [UnconditionalSuppressMessage("Trimming", "IL2072:DynamicallyAccessedMembers",
-        Justification = "自动订阅需要反射扫描程序集，修剪/AOT 场景请改用 AddSubscription 显式订阅。")]
+    /// <summary>扫描指定程序集，注册每个具体处理器实现的全部事件接口。裁剪或 Native AOT 请使用显式订阅。</summary>
+    [RequiresUnreferencedCode("程序集扫描可能遗漏被裁剪的处理器，请改用 AddSubscription 显式订阅。")]
     public static IEventBusBuilder AddAutoSubscription(this IEventBusBuilder eventBusBuilder, params Assembly[] assemblies)
     {
-        // 自动注册事件处理器
-        if (assemblies.Length == 0)
+        foreach (var assembly in assemblies.Distinct())
         {
-            return eventBusBuilder;
-        }
-
-        var handlerInterfaceType = typeof(IIntegrationEventHandler<>);
-        foreach (var assembly in assemblies)
-        {
-            var types = assembly.GetTypes()
-                                .Where(t => !t.IsAbstract && typeof(IIntegrationEventHandler).IsAssignableFrom(t))
-                                .ToList();
-            foreach (var item in types)
+            foreach (var handlerType in assembly.GetTypes())
             {
-                // 获取item类型的泛型参数
-                var eventObjectType = item
-                                      .GetInterfaces()
-                                      .Where(t => t.IsGenericType && t.GetGenericTypeDefinition() == handlerInterfaceType)
-                                      .Select(t => t.GenericTypeArguments[0])
-                                      .FirstOrDefault();
-                if (eventObjectType is not null)
+                if (!handlerType.IsClass || handlerType.IsAbstract || handlerType.ContainsGenericParameters ||
+                    !typeof(IIntegrationEventHandler).IsAssignableFrom(handlerType))
                 {
-                    eventBusBuilder.Services.AddKeyedTransient(typeof(IIntegrationEventHandler), eventObjectType, item);
+                    continue;
+                }
 
-                    eventBusBuilder.Services.Configure<EventBusSubscriptionInfo>(o =>
+                foreach (var contract in handlerType.GetInterfaces())
+                {
+                    if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IIntegrationEventHandler<>))
                     {
-                        // This list will also be used to subscribe to events from the underlying message broker implementation.
-                        RegisterEventType(o, eventObjectType);
-                    });
+                        RegisterHandler(eventBusBuilder, contract.GenericTypeArguments[0], handlerType);
+                    }
                 }
             }
         }
@@ -100,18 +56,31 @@ public static class EventBusBuilderExtensions
         return eventBusBuilder;
     }
 
-    /// <summary>
-    /// 登记事件类型映射；同名不同命名空间的事件类型会静默互相覆盖导致消费端反序列化成错误类型，这里直接抛出
-    /// </summary>
-    private static void RegisterEventType(EventBusSubscriptionInfo info, Type eventType)
+    private static void RegisterHandler(IEventBusBuilder builder, Type eventType,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type handlerType)
     {
-        if (info.EventTypes.TryGetValue(eventType.Name, out var existing) && existing != eventType)
+        var services = builder.Services;
+        if (builder.IsLocal)
         {
-            throw new InvalidOperationException(
-                $"事件类型名 \"{eventType.Name}\" 已被 {existing.FullName} 注册，{eventType.FullName} 与之同名：" +
-                "消息路由按类型名（不含命名空间）匹配，同名事件会互相覆盖，请重命名其中一个事件类");
+            // 按处理器类型逐个解析，避免一次构造整组处理器导致失败相互影响。
+            services.TryAddKeyedTransient(handlerType, typeof(ILocalEventBus), handlerType);
+            services.Configure<EventBusSubscriptionInfo>(nameof(ILocalEventBus),
+                info => info.AddLocalHandler(eventType, handlerType));
+            return;
         }
 
-        info.EventTypes[eventType.Name] = eventType;
+        services.TryAddEnumerable(ServiceDescriptor.KeyedTransient(typeof(IIntegrationEventHandler), eventType, handlerType));
+        services.Configure<EventBusSubscriptionInfo>(info =>
+        {
+            // 分布式消息的路由键只有类型短名，不能让不同的类型覆盖同一个名称。
+            if (info.EventTypes.TryGetValue(eventType.Name, out var existing) && existing != eventType)
+            {
+                throw new InvalidOperationException(
+                    $"事件类型名 \"{eventType.Name}\" 已被 {existing.FullName} 注册，{eventType.FullName} 与之同名，" +
+                    "消息路由按类型名（不含命名空间）匹配，请重命名其中一个事件类");
+            }
+
+            info.EventTypes[eventType.Name] = eventType;
+        });
     }
 }

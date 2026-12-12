@@ -16,6 +16,24 @@ public class RabbitMQIntegrationTests
                                      ?? throw new InvalidOperationException("未配置 RabbitMQ 测试实例");
 
     [BrokerFact]
+    public async Task LocalAndDistributedSubscriptionsShouldBeIsolatedForTheSameEvent()
+    {
+        await using var app = new TestApp(withLocalBus: true);
+        await app.StartAsync();
+        var local = new Good();
+        var remote = new Good();
+
+        await app.LocalBus.PublishAsync(local).WaitAsync(Timeout);
+        Assert.Equal(local.Id, Assert.Single(app.State.Local));
+        Assert.Empty(app.State.Handled);
+        await app.DistributedBus.PublishAsync(remote).WaitAsync(Timeout);
+        await UntilAsync(() => app.State.Handled.Contains(remote.Id));
+        Assert.Equal(remote.Id, Assert.Single(app.State.Handled));
+        Assert.Equal(local.Id, Assert.Single(app.State.Local));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.DistributedBus.PublishAsync(new Unknown()));
+    }
+
+    [BrokerFact]
     public async Task PublisherOnlyServiceDeliversToSeparateSubscriberUsingConnectionString()
     {
         await using var subscriber = new TestApp();
@@ -143,8 +161,10 @@ public class RabbitMQIntegrationTests
         public readonly State State = new();
         public IHostedService Host => _provider.GetRequiredService<IHostedService>();
         public IEventBus Bus => _provider.GetRequiredService<IEventBus>();
+        public ILocalEventBus LocalBus => _provider.GetRequiredService<ILocalEventBus>();
+        public IDistributedEventBus DistributedBus => _provider.GetRequiredService<IDistributedEventBus>();
 
-        public TestApp(bool trackConnection = false)
+        public TestApp(bool trackConnection = false, bool withLocalBus = false)
         {
             var factory = new ConnectionFactory
             {
@@ -158,6 +178,13 @@ public class RabbitMQIntegrationTests
             services.AddLogging();
             services.AddSingleton(State);
             services.AddScoped<BusyResource>();
+            if (withLocalBus)
+            {
+                services.AddInMemoryEventBus()
+                    .AddSubscription<Good, LocalHandler>()
+                    .AddSubscription<Unknown, LocalHandler>();
+            }
+
             services.AddRabbitMqEventBus(o =>
             {
                 o.ConnectionString = TestUri;
@@ -207,6 +234,7 @@ public class RabbitMQIntegrationTests
 
     private sealed class State
     {
+        public readonly ConcurrentBag<Guid> Local = [];
         public readonly ConcurrentBag<Guid> Handled = [];
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -215,6 +243,16 @@ public class RabbitMQIntegrationTests
     private sealed class Bad : IntegrationEvent;
     private sealed class Unknown : IntegrationEvent;
     private sealed class Slow : IntegrationEvent;
+
+    private sealed class LocalHandler(State state) : IIntegrationEventHandler<IntegrationEvent>
+    {
+        public Task Handle(IntegrationEvent message, CancellationToken cancellationToken)
+        {
+            state.Local.Add(message.Id);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class BusyResource
     {
         public bool Busy { get; set; }

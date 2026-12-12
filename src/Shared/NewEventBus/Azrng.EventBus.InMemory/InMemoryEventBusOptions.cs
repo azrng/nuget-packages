@@ -6,7 +6,7 @@ namespace Azrng.EventBus.InMemory;
 public class InMemoryEventBusOptions
 {
     /// <summary>
-    /// 处理器失败策略，默认 LogAndContinue（只记日志，发布方不感知）
+    /// 处理器失败策略，默认 LogAndContinue。调用方取消始终传播，非法枚举值在选项校验时被拒绝。
     /// </summary>
     public HandlerFailurePolicy HandlerFailurePolicy { get; set; } = HandlerFailurePolicy.LogAndContinue;
 }

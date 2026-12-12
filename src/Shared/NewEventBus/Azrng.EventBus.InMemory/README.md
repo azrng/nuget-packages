@@ -1,195 +1,102 @@
 # Azrng.EventBus.InMemory
 
-这是一个基于内存实现的事件总线库，适用于单机环境的事件驱动架构。它是 Azrng.EventBus.Core 的具体实现之一。
+在 .NET 8、9、10 的同一进程内发布和订阅事件。无需消息服务、连接字符串或后台线程。适合清理本地缓存、刷新视图等需要等待处理完成的操作。事件不会持久化，也不会跨进程投递。
 
-## 功能特性
-
-- 基于内存的事件总线实现
-- 适用于单机环境或开发测试环境
-- 支持事件的发布/订阅模式
-- 支持多个事件处理器处理同一事件
-- 直投原事件对象：零序列化开销，处理器与发布方共享同一实例
-- 处理器失败策略可配置：默认记日志继续，可选抛回发布方
-- 支持自动和手动订阅事件处理器
-- 支持 AOT 和修剪兼容性
-- 支持多框架：.NET 8.0 / 9.0 / 10.0
-
-## 安装
-
-通过 NuGet 安装:
-
-```
-Install-Package Azrng.EventBus.InMemory
+```shell
+dotnet add package Azrng.EventBus.InMemory --version 2.0.0
 ```
 
-或通过 .NET CLI:
+## 两步跑通发布和订阅
 
-```
-dotnet add package Azrng.EventBus.InMemory
-```
-
-## 使用方法
-
-### 注册服务
-
-在 Program.cs 中注册服务：
+在控制台项目的 `Program.cs` 中注册处理器，再发布一条事件。运行后输出「订单 111 已创建」。
 
 ```csharp
+using Azrng.EventBus.Core.Abstractions;
+using Azrng.EventBus.Core.Events;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
 services.AddInMemoryEventBus()
-       .AddAutoSubscription(Assembly.GetExecutingAssembly());
-```
+    .AddSubscription<OrderCreated, OrderCreatedHandler>();
 
-配置处理器失败策略（可选）：
+await using var provider = services.BuildServiceProvider();
+var bus = provider.GetRequiredService<IEventBus>();
+await bus.PublishAsync(new OrderCreated { OrderId = 111 });
 
-```csharp
-services.AddInMemoryEventBus(options =>
-    {
-        // 默认 LogAndContinue：处理器失败只记日志，发布方不感知
-        // Throw：等全部处理器执行完毕后向发布方抛 AggregateException
-        options.HandlerFailurePolicy = HandlerFailurePolicy.Throw;
-    })
-    .AddAutoSubscription(Assembly.GetExecutingAssembly());
-```
-
-### 定义事件
-
-创建集成事件类，继承自 [IntegrationEvent]()：
-
-```csharp
-public class OrderCreatedEvent : IntegrationEvent
+public sealed class OrderCreated : IntegrationEvent
 {
     public int OrderId { get; init; }
-    public string CustomerName { get; init; }
-    public decimal TotalAmount { get; init; }
+}
+
+public sealed class OrderCreatedHandler : IIntegrationEventHandler<OrderCreated>
+{
+    public Task Handle(OrderCreated message, CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"订单 {message.OrderId} 已创建");
+        return Task.CompletedTask;
+    }
 }
 ```
 
-### 创建事件处理器
+在 ASP.NET Core 中直接使用 `builder.Services`，由宿主创建服务容器。业务类可通过构造函数注入 `IEventBus` 或 `ILocalEventBus`，两个接口指向同一实例。注册时已补齐日志服务。
 
-实现 [IIntegrationEventHandler<T>]() 接口来处理事件：
+## 自动订阅与失败策略
+
+处理器较多时，可将上面的注册替换为程序集扫描。以下示例同时开启失败上报。
 
 ```csharp
-public class OrderCreatedEventHandler : IIntegrationEventHandler<OrderCreatedEvent>
+using Azrng.EventBus.InMemory;
+
+builder.Services.AddInMemoryEventBus(options =>
 {
-    private readonly ILogger<OrderCreatedEventHandler> _logger;
-
-    public OrderCreatedEventHandler(ILogger<OrderCreatedEventHandler> logger)
-    {
-        _logger = logger;
-    }
-
-    public async Task Handle(OrderCreatedEvent @event, CancellationToken cancellationToken = default)
-    {
-        _logger.LogInformation("Order created: ID={OrderId}, Customer={CustomerName}, Amount={TotalAmount}",
-            @event.OrderId, @event.CustomerName, @event.TotalAmount);
-
-        // 处理订单创建后的业务逻辑
-        await ProcessOrderCreation(@event);
-    }
-
-    private async Task ProcessOrderCreation(OrderCreatedEvent @event)
-    {
-        // 实际的业务处理逻辑
-        await Task.Delay(100); // 模拟异步操作
-    }
-}
+    options.HandlerFailurePolicy = HandlerFailurePolicy.Throw;
+}).AddAutoSubscription(typeof(OrderCreatedHandler).Assembly);
 ```
 
-### 发布事件
+扫描会注册具体处理器实现的所有事件接口，跳过抽象类和开放泛型。同一总线重复注册相同的事件和处理器只执行一次。**裁剪或 Native AOT 请使用第一段示例中的显式订阅**，反射扫描可能遗漏已被裁剪的处理器。
 
-注入 [IEventBus]() 接口并使用 [PublishAsync]() 方法发布事件：
+| 情况 | 发布方观察到的行为 |
+| --- | --- |
+| 无匹配订阅 | 记录警告并返回 |
+| 默认 `LogAndContinue` | 处理器构造、执行或释放失败时记录错误，其他处理器继续 |
+| `Throw` | 等待所有处理器结束后抛出 `AggregateException`，可查看 `InnerExceptions` |
+| 调用方取消 | 发布前已取消则直接退出。执行中取消会等待已启动的处理器退出，再传播 `OperationCanceledException` |
+
+多个处理器并行执行，各自拥有独立的异步作用域。它们不会共享 Scoped 服务或发布方的请求作用域。处理器收到的是同一个事件对象，建议使用只读属性，并将取消令牌传给下游操作。
+
+## 同一个项目同时使用 RabbitMQ
+
+另外安装 `Azrng.EventBus.RabbitMQ` 2.0.0。在 ASP.NET Core 的 `Program.cs` 中使用以下注册。假设其他服务已订阅订单事件，本项目用本地处理器记录订单，再将事件发布到 RabbitMQ。
 
 ```csharp
-public class OrderService
+builder.Services.AddInMemoryEventBus()
+    .AddSubscription<OrderCreated, OrderCreatedHandler>();
+
+builder.Services.AddRabbitMqEventBus(options =>
 {
-    private readonly IEventBus _eventBus;
+    // 仅用于本机开发，部署时从配置中读取连接信息。
+    options.ConnectionString = "amqp://guest:guest@localhost:5672/%2F";
+});
+```
 
-    public OrderService(IEventBus eventBus)
+```csharp
+public sealed class OrderService(ILocalEventBus local, IDistributedEventBus distributed)
+{
+    public async Task NotifyAsync(int orderId, CancellationToken ct)
     {
-        _eventBus = eventBus;
-    }
-
-    public async Task CreateOrderAsync(CreateOrderRequest request)
-    {
-        // 创建订单的业务逻辑
-        var orderId = await SaveOrderAsync(request);
-
-        // 发布订单创建事件
-        var orderCreatedEvent = new OrderCreatedEvent
-        {
-            OrderId = orderId,
-            CustomerName = request.CustomerName,
-            TotalAmount = request.TotalAmount
-        };
-
-        await _eventBus.PublishAsync(orderCreatedEvent);
-    }
-
-    private async Task<int> SaveOrderAsync(CreateOrderRequest request)
-    {
-        // 保存订单到数据库的逻辑
-        await Task.Delay(100); // 模拟异步操作
-        return new Random().Next(1000, 9999);
+        var message = new OrderCreated { OrderId = orderId };
+        await local.PublishAsync(message, ct);
+        await distributed.PublishAsync(message, ct);
     }
 }
 ```
 
-## 核心概念
+- 两次发布彼此独立。RabbitMQ 没有匹配队列时会抛出异常，已执行的本地操作不会回滚。
+- 双总线下解析 `IEventBus` 会抛出 `InvalidOperationException`，请显式选择发布接口。
+- 本地订阅不会创建 RabbitMQ 队列。要在本项目接收远程事件，请在 RabbitMQ 注册中配置 `SubscriptionClientName` 并添加订阅。两个总线若都扫描同一个程序集，会各自注册其中的所有处理器。
 
-### IEventBus
+## 2.0.0 变更
 
-[IEventBus]() 是事件总线的核心接口，提供了 [PublishAsync]() 方法用于发布事件。
+本地分发按实际类型匹配，支持不同命名空间下的同名事件。处理器作用域相互隔离，构造失败与执行失败按统一策略处理，调用方取消正常传播。新增双总线支持并减少发布时的内存分配。
 
-### IntegrationEvent
-
-[IntegrationEvent]() 是事件的基类，所有具体的事件都应该继承自此类。它包含：
-- `Id`: 事件的唯一标识符
-- `CreationDate`: 事件创建时间
-
-### IIntegrationEventHandler
-
-[IIntegrationEventHandler<T>]() 是事件处理器接口，用于处理特定类型的事件。
-
-### EventBusSubscriptionInfo
-
-[EventBusSubscriptionInfo]() 包含事件总线的订阅信息，包括：
-- `EventTypes`: 已注册的事件类型字典
-- `JsonSerializerOptions`: JSON 序列化配置选项
-
-## 适用场景
-
-- 单体应用程序中的事件驱动架构
-- 开发和测试环境
-- 不需要跨进程通信的简单场景
-- 性能要求较高的本地事件处理
-
-## 注意事项
-
-1. 该实现在进程内工作，不适用于分布式环境
-2. `PublishAsync` 在当前调用链中等待全部事件处理器完成
-3. 处理器直接收到发布的事件对象（**同一实例，无序列化**）：处理器不应修改事件属性，否则会同时影响发布方与其他处理器
-4. 处理器失败默认只记日志（`LogAndContinue`），发布方不感知；需要感知失败时配置 `HandlerFailurePolicy.Throw`（单个失败仍不阻断其他处理器，全部执行完后抛 `AggregateException`）
-5. 事件不会持久化，应用程序重启后事件会丢失；需要可靠投递时使用 RabbitMQ 实现
-
-## 与其他实现的区别
-
-相比于基于 RabbitMQ 的实现，内存事件总线：
-- 更轻量级，无需外部依赖
-- 零序列化开销：处理器直投原事件对象
-- 不支持跨进程/跨机器通信
-- 不提供事件持久化和可靠性保证
-- 适用于开发测试环境而非生产环境
-
-## 版本更新记录
-
-* 1.2.0
-    * 处理器直投原事件对象（1.1.1 为 JSON 序列化往返副本：不可序列化属性会静默丢失）
-    * 新增 `HandlerFailurePolicy` 失败策略（默认 `LogAndContinue` 保持兼容，可配 `Throw`）
-    * 处理器激活（构造）失败遵循与执行失败相同的策略
-    * 补 Nullable 支持，移除无用的配置绑定生成器声明
-* 1.1.1
-    * 明确 `PublishAsync` 在当前调用链中等待全部处理器完成
-* 1.1.0
-    * 支持.Net10并优化
-* 1.0.0
-    * 初始版本
+[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/NewEventBus/Azrng.EventBus.InMemory/CHANGELOG.md) · [示例宿主](https://github.com/azrng/nuget-packages/tree/master/src/Services/NewInMemoryEventBusSample) · [RabbitMQ 接入说明](https://github.com/azrng/nuget-packages/blob/master/src/Shared/NewEventBus/Azrng.EventBus.RabbitMQ/README.md)

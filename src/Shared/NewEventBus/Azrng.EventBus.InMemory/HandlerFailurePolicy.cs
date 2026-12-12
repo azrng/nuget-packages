@@ -6,7 +6,7 @@ namespace Azrng.EventBus.InMemory;
 public enum HandlerFailurePolicy
 {
     /// <summary>
-    /// 记录错误日志并继续，发布方不感知失败（默认，与 1.1.1 行为兼容）
+    /// 处理器构造、执行或释放失败时记录错误日志并继续（默认）。调用方取消仍会传播。
     /// </summary>
     LogAndContinue = 0,
 

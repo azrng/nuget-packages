@@ -96,7 +96,7 @@ public sealed class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger)
 }
 ```
 
-处理器较多时，可以将 `.AddSubscription<...>()` 换成 `.AddAutoSubscription(typeof(OrderCreatedHandler).Assembly)`。不要重复注册同一处理器。需要自定义 JSON 时，在构建器上调用 `.ConfigureJsonOptions(...)`。
+处理器较多时，可以将 `.AddSubscription<...>()` 换成 `.AddAutoSubscription(typeof(OrderCreatedHandler).Assembly)`。同一事件与处理器的组合重复注册只执行一次。需要自定义 JSON 时，在构建器上调用 `.ConfigureJsonOptions(...)`。
 
 ### 订单服务只发布
 
@@ -135,6 +135,12 @@ app.Run();
 - 没有队列匹配时抛出 `InvalidOperationException`，包含路由键、消息 ID 和退信原因。未路由不会自动重试。
 - 临时故障会按配置重试。确认丢失、超时、断线或停机重投可能造成重复处理，请按事件 `Id` 做幂等控制。调用方取消不保证撤回已发送的消息。
 
+## 同时发布本地和分布式事件
+
+仅注册 RabbitMQ 时，`IEventBus` 和 `IDistributedEventBus` 指向同一个实例。同时注册 InMemory 2.0.0 时，请注入 `ILocalEventBus` 和 `IDistributedEventBus` 分别发布。此时解析 `IEventBus` 会抛出 `InvalidOperationException`，注册顺序不会改变结果。
+
+本地订阅不会触发 RabbitMQ 队列配置或绑定。若两个总线都扫描同一个程序集，它们会各自订阅其中的所有处理器。建议分别显式订阅，或分程序集扫描。参见 [双总线示例](https://github.com/azrng/nuget-packages/blob/master/src/Shared/NewEventBus/Azrng.EventBus.InMemory/README.md)。
+
 ## 配置
 
 配置节和委托使用相同的选项。示例宿主可以通过环境变量 `RabbitMQ__HostName`、`RabbitMQ__Port` 等覆盖连接信息。生产凭据通过宿主的密钥配置提供。
@@ -156,7 +162,7 @@ app.Run();
 
 ## 2.0.0 变更
 
-发布等待确认，未路由抛异常。交换机持久化，连接、通道或消费者中断后重建。新增连接字符串、配置节注册、纯发布模式和预取控制，默认按消费队列隔离死信资源。多处理器改为串行执行。
+发布等待确认，未路由抛异常。交换机持久化，连接、通道或消费者中断后重建。新增连接字符串、配置节注册、纯发布模式和预取控制，默认按消费队列隔离死信资源。多处理器改为串行执行。提供 `IDistributedEventBus`，支持与本地总线共存。
 
 **部署前请确认资源名称。** 现有同名非持久化交换机或参数不同的队列会触发 406。本包不会迁移或删除已有资源，建议为新部署使用一组匹配的新名称。
 

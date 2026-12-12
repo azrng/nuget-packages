@@ -1,5 +1,9 @@
 using Azrng.EventBus.Core.Abstractions;
 using Azrng.EventBus.InMemory;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using OptionsFactory = Microsoft.Extensions.Options.Options;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -27,8 +31,22 @@ public static class InMemoryDependencyInjectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
 
-        services.Configure(configure);
-        services.AddSingleton<IEventBus, InMemoryEventBus>();
+        services.AddLogging();
+        services.AddOptions<InMemoryEventBusOptions>()
+            .Configure(configure)
+            .Validate(o => Enum.IsDefined(o.HandlerFailurePolicy), "HandlerFailurePolicy 只能为 LogAndContinue 或 Throw")
+            .ValidateOnStart();
+        services.TryAddSingleton<ILocalEventBus>(sp =>
+        {
+            var subscriptions = sp.GetRequiredService<IOptionsFactory<EventBusSubscriptionInfo>>()
+                .Create(nameof(ILocalEventBus));
+            return new InMemoryEventBus(sp.GetRequiredService<ILogger<InMemoryEventBus>>(), sp,
+                OptionsFactory.Create(subscriptions), sp.GetRequiredService<IOptions<InMemoryEventBusOptions>>());
+        });
+        services.TryAddSingleton<IEventBus>(sp =>
+            sp.GetRequiredService<IServiceProviderIsService>().IsService(typeof(IDistributedEventBus))
+                ? throw new InvalidOperationException("已注册两种事件总线，请明确注入 ILocalEventBus 或 IDistributedEventBus。")
+                : sp.GetRequiredService<ILocalEventBus>());
 
         return new EventBusBuilder(services);
     }
@@ -36,5 +54,6 @@ public static class InMemoryDependencyInjectionExtensions
     private class EventBusBuilder(IServiceCollection services) : IEventBusBuilder
     {
         public IServiceCollection Services => services;
+        public bool IsLocal => true;
     }
 }

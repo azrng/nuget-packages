@@ -2,7 +2,9 @@
 
 ## 注册与就绪
 
-`AddRabbitMqEventBus` 接受配置委托或 `IConfigurationSection`。两者共用选项校验、连接工厂和事件总线注册。宿主通过 `IHostedService` 启动总线，业务代码通过 `IEventBus` 发布。两者使用同一实例。
+`AddRabbitMqEventBus` 接受配置委托或 `IConfigurationSection`。两者共用选项校验、连接工厂和事件总线注册。宿主通过 `IHostedService` 启动总线，业务代码通过 `IDistributedEventBus` 发布。两者使用同一实例。
+
+仅注册 RabbitMQ 时也可以注入 `IEventBus`。与 InMemory 共存时，解析该接口会提示调用方选择专用接口。RabbitMQ 读取默认的 `EventBusSubscriptionInfo` 并按事件类型解析处理器。本地总线使用独立的具名选项和服务键，不参与队列校验和绑定。
 
 默认连接工厂优先使用 `ConnectionString`，通过 RabbitMQ.Client 的 `ConnectionFactory.Uri` 解析凭据、虚拟主机及 TLS 设置。未配置 URI 时读取分项参数。启动校验只检查格式，不连接代理，错误消息不包含 URI。
 

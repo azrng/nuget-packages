@@ -4,6 +4,7 @@ using Azrng.EventBus.Core.Events;
 using Azrng.EventBus.InMemory;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Azrng.EventBus.InMemory.Test;
@@ -87,11 +88,22 @@ public class InMemoryEventBusTests
     public void AddInMemoryEventBus_ShouldRegisterSingletonBus()
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        services.AddInMemoryEventBus();
         services.AddInMemoryEventBus();
 
         using var provider = services.BuildServiceProvider();
-        provider.GetRequiredService<IEventBus>().Should().BeOfType<InMemoryEventBus>();
+        provider.GetServices<IEventBus>().Should().ContainSingle().Which.Should()
+            .BeSameAs(provider.GetRequiredService<ILocalEventBus>()).And.BeOfType<InMemoryEventBus>();
+    }
+
+    [Fact]
+    public void AddInMemoryEventBus_ShouldRejectInvalidPolicy()
+    {
+        var services = new ServiceCollection();
+        services.AddInMemoryEventBus(o => o.HandlerFailurePolicy = (HandlerFailurePolicy)99);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IEventBus>());
     }
 
     [Fact]
@@ -173,27 +185,125 @@ public class InMemoryEventBusTests
         using var provider = CreateServiceProvider(recorder, builder =>
         {
             builder.AddSubscription<SampleEvent, BrokenCtorHandler>();
+            builder.AddSubscription<SampleEvent, FirstHandler>();
         });
 
         var action = () => provider.GetRequiredService<IEventBus>().PublishAsync(new SampleEvent { Message = "x" });
 
         // 处理器构造失败与处理器执行失败同策略：默认只记日志
         await action.Should().NotThrowAsync();
-        recorder.Should().BeEmpty();
+        recorder.Should().Equal("first:x");
     }
 
     [Fact]
     public async Task PublishAsync_ShouldThrow_WhenPolicyIsThrow_AndActivationFails()
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        var recorder = new ConcurrentBag<string>();
+        services.AddSingleton(recorder);
         services.AddInMemoryEventBus(options => options.HandlerFailurePolicy = HandlerFailurePolicy.Throw)
-            .AddSubscription<SampleEvent, BrokenCtorHandler>();
+            .AddSubscription<SampleEvent, FirstHandler>()
+            .AddSubscription<SampleEvent, BrokenCtorHandler>()
+            .AddSubscription<SampleEvent, ThrowingHandler>();
         using var provider = services.BuildServiceProvider();
 
         var action = () => provider.GetRequiredService<IEventBus>().PublishAsync(new SampleEvent { Message = "x" });
 
-        await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ctor*");
+        var error = await Assert.ThrowsAsync<AggregateException>(action);
+        error.InnerExceptions.Select(ex => ex.Message).Should().BeEquivalentTo("ctor boom", "boom");
+        recorder.Should().Equal("first:x");
+    }
+
+    [Theory]
+    [InlineData(HandlerFailurePolicy.LogAndContinue)]
+    [InlineData(HandlerFailurePolicy.Throw)]
+    public async Task CancellationDuringDispatchShouldWaitForOtherHandlers(HandlerFailurePolicy policy)
+    {
+        using var cts = new CancellationTokenSource();
+        var gate = new BlockingGate();
+        var services = new ServiceCollection();
+        services.AddSingleton(gate);
+        services.AddSingleton(new ConcurrentBag<string>());
+        services.AddInMemoryEventBus(o => o.HandlerFailurePolicy = policy)
+            .AddSubscription<SampleEvent, BlockingHandler>()
+            .AddSubscription<SampleEvent, IgnoresCancellationHandler>();
+        using var provider = services.BuildServiceProvider();
+
+        var publish = provider.GetRequiredService<IEventBus>().PublishAsync(new SampleEvent(), cts.Token);
+        await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await cts.CancelAsync();
+        publish.IsCompleted.Should().BeFalse();
+        gate.Release.TrySetResult();
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publish.WaitAsync(TimeSpan.FromSeconds(3)));
+        exception.CancellationToken.Should().Be(cts.Token);
+        publish.IsCanceled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task HandlerCancellationWithoutCallerCancellationShouldFollowFailurePolicy()
+    {
+        var services = new ServiceCollection();
+        services.AddInMemoryEventBus(o => o.HandlerFailurePolicy = HandlerFailurePolicy.Throw)
+            .AddSubscription<SampleEvent, CancelsItselfHandler>();
+        using var provider = services.BuildServiceProvider();
+
+        var error = await Assert.ThrowsAsync<AggregateException>(() =>
+            provider.GetRequiredService<IEventBus>().PublishAsync(new SampleEvent()));
+        Assert.IsType<OperationCanceledException>(Assert.Single(error.InnerExceptions));
+    }
+
+    [Fact]
+    public async Task ConcurrentHandlersShouldOwnAndDisposeSeparateScopes()
+    {
+        var gate = new BlockingGate();
+        var scopes = new ConcurrentBag<ScopedResource>();
+        var services = new ServiceCollection();
+        services.AddSingleton(gate);
+        services.AddSingleton(scopes);
+        services.AddScoped<ScopedResource>();
+        services.AddInMemoryEventBus(o => o.HandlerFailurePolicy = HandlerFailurePolicy.Throw)
+            .AddSubscription<SampleEvent, FirstScopedHandler>()
+            .AddSubscription<SampleEvent, SecondScopedHandler>();
+        await using var provider = services.BuildServiceProvider(true);
+
+        var publish = provider.GetRequiredService<ILocalEventBus>().PublishAsync(new SampleEvent());
+        try
+        {
+            await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            scopes.Should().HaveCount(2).And.OnlyHaveUniqueItems();
+            scopes.Should().OnlyContain(resource => !resource.Disposed);
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            await publish.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
+        scopes.Should().OnlyContain(resource => resource.Disposed);
+    }
+
+    [Fact]
+    public async Task SameShortNameShouldNotMatchAnotherRuntimeType()
+    {
+        var services = new ServiceCollection();
+        var recorder = new ConcurrentBag<string>();
+        services.AddSingleton(recorder);
+        services.AddInMemoryEventBus(o => o.HandlerFailurePolicy = HandlerFailurePolicy.Throw)
+            .AddSubscription<SampleEvent, FirstHandler>()
+            .AddSubscription<SampleEvent, FirstHandler>();
+        using (var first = services.BuildServiceProvider())
+        {
+            await first.GetRequiredService<IEventBus>().PublishAsync(new Other.SampleEvent());
+            recorder.Should().BeEmpty();
+        }
+
+        services.AddInMemoryEventBus().AddSubscription<Other.SampleEvent, OtherHandler>();
+        using var provider = services.BuildServiceProvider();
+        var bus = provider.GetRequiredService<IEventBus>();
+        await bus.PublishAsync(new SampleEvent { Message = "once" });
+        await bus.PublishAsync(new Other.SampleEvent());
+        recorder.Should().BeEquivalentTo("first:once", "other");
     }
 
     private static ServiceProvider CreateServiceProvider(ConcurrentBag<string> recorder,
@@ -302,6 +412,62 @@ public class InMemoryEventBusTests
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class IgnoresCancellationHandler(BlockingGate gate) : IIntegrationEventHandler<SampleEvent>
+    {
+        public Task Handle(SampleEvent message, CancellationToken cancellationToken) => gate.Release.Task;
+    }
+
+    private sealed class CancelsItselfHandler : IIntegrationEventHandler<SampleEvent>
+    {
+        public Task Handle(SampleEvent message, CancellationToken cancellationToken) => throw new OperationCanceledException();
+    }
+
+    private sealed class ScopedResource : IAsyncDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private abstract class ScopedHandler(ScopedResource resource, BlockingGate gate, ConcurrentBag<ScopedResource> scopes)
+        : IIntegrationEventHandler<SampleEvent>
+    {
+        public Task Handle(SampleEvent message, CancellationToken cancellationToken)
+        {
+            scopes.Add(resource);
+            if (scopes.Count == 2)
+            {
+                gate.Started.TrySetResult();
+            }
+
+            return gate.Release.Task;
+        }
+    }
+
+    private sealed class FirstScopedHandler(ScopedResource resource, BlockingGate gate, ConcurrentBag<ScopedResource> scopes)
+        : ScopedHandler(resource, gate, scopes);
+
+    private sealed class SecondScopedHandler(ScopedResource resource, BlockingGate gate, ConcurrentBag<ScopedResource> scopes)
+        : ScopedHandler(resource, gate, scopes);
+
+    private static class Other
+    {
+        public sealed class SampleEvent : IntegrationEvent;
+    }
+
+    private sealed class OtherHandler(ConcurrentBag<string> recorder) : IIntegrationEventHandler<Other.SampleEvent>
+    {
+        public Task Handle(Other.SampleEvent message, CancellationToken cancellationToken)
+        {
+            recorder.Add("other");
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class ScopeTracker

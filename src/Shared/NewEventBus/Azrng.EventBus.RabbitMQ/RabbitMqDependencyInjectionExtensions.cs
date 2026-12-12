@@ -74,7 +74,11 @@ public static class RabbitMqDependencyInjectionExtensions
             sp.GetRequiredService<IConnectionFactory>().CreateConnection());
 
         services.TryAddSingleton<RabbitMQEventBus>();
-        services.TryAddSingleton<IEventBus>(sp => sp.GetRequiredService<RabbitMQEventBus>());
+        services.TryAddSingleton<IDistributedEventBus>(sp => sp.GetRequiredService<RabbitMQEventBus>());
+        services.TryAddSingleton<IEventBus>(sp =>
+            sp.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ILocalEventBus))
+                ? throw new InvalidOperationException("已注册两种事件总线，请明确注入 ILocalEventBus 或 IDistributedEventBus。")
+                : sp.GetRequiredService<IDistributedEventBus>());
         services.AddHostedService(sp => sp.GetRequiredService<RabbitMQEventBus>());
 
         return new EventBusBuilder(services);
