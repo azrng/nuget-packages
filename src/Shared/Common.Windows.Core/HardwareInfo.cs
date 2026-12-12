@@ -1,10 +1,12 @@
-using Azrng.Core.Helpers;
+using Common.Windows.Core.Internal;
 using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
-using System.Management;
-using System.Security;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -28,7 +30,7 @@ public class HardwareInfo
     /// </summary>
     public static string GetCpuId()
     {
-        return ReadFirstProperty("Win32_Processor", "ProcessorId");
+        return WmiHelper.ReadFirstProperty("Win32_Processor", "ProcessorId");
     }
 
     /// <summary>
@@ -36,7 +38,7 @@ public class HardwareInfo
     /// </summary>
     public static string GetMainDiskId()
     {
-        return ReadFirstProperty("Win32_DiskDrive WHERE Index = 0", "SerialNumber");
+        return WmiHelper.ReadFirstProperty("Win32_DiskDrive WHERE Index = 0", "SerialNumber");
     }
 
     /// <summary>
@@ -44,7 +46,7 @@ public class HardwareInfo
     /// </summary>
     public static string GetMacAddress()
     {
-        return ReadFirstProperty("Win32_NetworkAdapter WHERE MACAddress IS NOT NULL", "MACAddress");
+        return WmiHelper.ReadFirstProperty("Win32_NetworkAdapter WHERE MACAddress IS NOT NULL", "MACAddress");
     }
 
     /// <summary>
@@ -52,29 +54,87 @@ public class HardwareInfo
     /// </summary>
     public static string GetBiosSerial()
     {
-        return ReadFirstProperty("Win32_BIOS", "SerialNumber");
+        return WmiHelper.ReadFirstProperty("Win32_BIOS", "SerialNumber");
     }
 
-    private static string ReadFirstProperty(string source, string property)
+    /// <summary>
+    /// 获取首块主板的序列号，无法读取时为空字符串。
+    /// </summary>
+    public static string GetMotherboardSerial() => WmiHelper.ReadFirstProperty("Win32_BaseBoard", "SerialNumber");
+
+    /// <summary>
+    /// 获取系统 UUID 原始值，无法读取时为空字符串。固件可能返回全零值。
+    /// </summary>
+    public static string GetSystemUuid() => WmiHelper.ReadFirstProperty("Win32_ComputerSystemProduct", "UUID");
+
+    /// <summary>
+    /// 获取首个处理器的名称，无法读取时为空字符串。
+    /// </summary>
+    public static string GetCpuName() => WmiHelper.ReadFirstProperty("Win32_Processor", "Name");
+
+    /// <summary>
+    /// 获取系统可见的物理内存总量和可用量，单位为字节。系统调用失败时抛出 Win32Exception。
+    /// </summary>
+    public static MemoryInfo GetMemoryInfo()
     {
-        try
-        {
-            using var searcher = new ManagementObjectSearcher($"SELECT {property} FROM {source}");
-            using var items = searcher.Get();
-            using var rows = items.GetEnumerator();
-            if (!rows.MoveNext())
-                return string.Empty;
+        var status = new NativeMethods.MemoryStatus { Length = (uint)Marshal.SizeOf<NativeMethods.MemoryStatus>() };
+        if (!NativeMethods.GlobalMemoryStatusEx(ref status))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
 
-            using var first = rows.Current;
-            return first[property]?.ToString() ?? string.Empty;
-        }
-        catch (Exception ex)
-        {
-            // 兼容已有指纹中缺失的硬件字段，日志不包含设备标识。
-            LocalLogHelper.LogError($"读取 WMI {source}.{property} 失败，{ex.GetType().Name} (0x{ex.HResult:X8})");
-            return string.Empty;
-        }
+        return new MemoryInfo(status.TotalPhysical, status.AvailablePhysical);
     }
+
+    /// <summary>
+    /// 按磁盘索引获取物理磁盘的型号、序列号和字节容量。查询失败时返回已读取的记录。
+    /// </summary>
+    public static IReadOnlyList<DiskInfo> GetDiskInfos()
+    {
+        var disks = WmiHelper.Read("SELECT Index, Model, SerialNumber, Size FROM Win32_DiskDrive",
+            row => new DiskInfo((uint)row["Index"], row["Model"]?.ToString() ?? string.Empty,
+                row["SerialNumber"]?.ToString() ?? string.Empty, (ulong?)row["Size"]));
+        disks.Sort((left, right) => left.Index.CompareTo(right.Index));
+        return disks;
+    }
+
+    /// <summary>
+    /// 采集主机名、处理器、主板、BIOS、系统 UUID、物理内存和磁盘。内存查询失败时抛出 Win32Exception。
+    /// </summary>
+    public static HardwareSnapshot GetHardwareInfo()
+    {
+        var cpu = WmiHelper.Read("SELECT Name, ProcessorId FROM Win32_Processor",
+            row => (Name: row["Name"]?.ToString(), Id: row["ProcessorId"]?.ToString()),
+            firstOnly: true).FirstOrDefault();
+        return new HardwareSnapshot(GetHostName(), cpu.Name ?? string.Empty, cpu.Id ?? string.Empty,
+            GetMotherboardSerial(), GetBiosSerial(), GetSystemUuid(), GetMemoryInfo(), GetDiskInfos());
+    }
+
+    /// <summary>
+    /// 使用系统 UUID、主板序列号和 BIOS 序列号生成带 v2: 前缀的指纹。
+    /// </summary>
+    /// <exception cref="InvalidOperationException">未获取到有效的硬件标识。</exception>
+    public static string GenerateFingerprintV2() => GenerateFingerprintV2(new FingerprintOptions());
+
+    /// <summary>
+    /// 使用硬件标识生成 V2 指纹，可选择加入网卡地址。增加或移除网卡可能改变结果。
+    /// </summary>
+    /// <exception cref="InvalidOperationException">未获取到有效的硬件标识。</exception>
+    public static string GenerateFingerprintV2(FingerprintOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var addresses = options.IncludeMacAddress
+            ? NetWorkHelper.GetNetworkAdapters()
+                           .Where(adapter => adapter.Type is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+                           .Select(adapter => adapter.MacAddress)
+            : Array.Empty<string>();
+
+        return FingerprintV2.FromHardware(GetSystemUuid(), GetMotherboardSerial(), GetBiosSerial(), addresses);
+    }
+
+    /// <summary>
+    /// 仅使用自定义值生成带 v2: 前缀的指纹，保留字段顺序、大小写和空白，不读取本机信息。
+    /// </summary>
+    /// <exception cref="ArgumentException">传入空数组、全部为空白或包含 null 的数组。</exception>
+    public static string GenerateFingerprintV2(params string[] values) => FingerprintV2.FromCustom(values);
 
     /// <summary>
     /// 生成 64 位小写十六进制 SHA-256 指纹。
@@ -106,46 +166,10 @@ public class HardwareInfo
             return false;
         }
 
-        return TryFindExecutable(GetInstallLocations(softName), strExe, File.Exists, out installPath);
-    }
-
-    private static IEnumerable<string> GetInstallLocations(string softName)
-    {
-        const string uninstall = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-        // 显式选择视图，避免 32 位进程重复读取同一组卸载项。
-        foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
-        {
-            if (view == RegistryView.Registry64 && !Environment.Is64BitOperatingSystem)
-                yield break;
-
-            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-            using var entries = machine.OpenSubKey(uninstall);
-            if (entries == null)
-                continue;
-
-            foreach (var name in entries.GetSubKeyNames())
-            {
-                string location;
-                try
-                {
-                    using var entry = entries.OpenSubKey(name);
-                    if (entry?.GetValue("DisplayName") is not string displayName ||
-                        !displayName.Contains(softName, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    location = entry.GetValue("InstallLocation") as string;
-                }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException or IOException)
-                {
-                    // 卸载项可能受权限限制或在枚举后消失，继续检查其他软件。
-                    LocalLogHelper.LogError($"读取 {view} 卸载项失败，{ex.GetType().Name} (0x{ex.HResult:X8})");
-                    continue;
-                }
-
-                if (location != null)
-                    yield return location;
-            }
-        }
+        // 保持旧入口只检测本机范围、按原始枚举顺序匹配的约定。
+        var locations = SoftwareHelper.Enumerate(RegistryHive.LocalMachine, softName)
+                                      .Select(item => item.InstallLocation);
+        return TryFindExecutable(locations, strExe, File.Exists, out installPath);
     }
 
     internal static bool TryFindExecutable(IEnumerable<string> locations, string strExe,

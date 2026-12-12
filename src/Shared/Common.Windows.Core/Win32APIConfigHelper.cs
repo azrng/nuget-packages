@@ -13,6 +13,7 @@ public class Win32ApiConfigHelper
     /// </summary>
     /// <param name="ncb"></param>
     /// <returns></returns>
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [DllImport("NETAPI32.DLL")]
     public static extern char Netbios(ref Ncb ncb);
 
@@ -46,6 +47,7 @@ public class Win32ApiConfigHelper
         NUM_NAMEBUF = 30,      /* Number of NAME's BUFFER               */
     }
 
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [StructLayout(LayoutKind.Sequential)]
     public struct AdapterStatus
     {
@@ -80,6 +82,7 @@ public class Win32ApiConfigHelper
         private readonly ushort name_count;
     }
 
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [StructLayout(LayoutKind.Sequential)]
     public struct NameBuffer
     {
@@ -90,6 +93,7 @@ public class Win32ApiConfigHelper
         public byte name_flags;
     }
 
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [StructLayout(LayoutKind.Sequential)]
     public struct Ncb
     {
@@ -118,6 +122,7 @@ public class Win32ApiConfigHelper
         public IntPtr ncb_event;
     }
 
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [StructLayout(LayoutKind.Sequential)]
     public struct LanaEnum
     {
@@ -127,6 +132,7 @@ public class Win32ApiConfigHelper
         public byte[] lana;
     }
 
+    [Obsolete("Windows 已停止支持 Netbios。读取本机网卡请使用 NetWorkHelper.GetNetworkAdapters()。")]
     [StructLayout(LayoutKind.Auto)]
     public struct Astat
     {

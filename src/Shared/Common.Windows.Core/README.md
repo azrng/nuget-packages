@@ -2,17 +2,18 @@
 
 一个用于 Windows 平台的核心工具类库，提供硬件信息获取、网络检测、窗口管理等常用功能的封装。
 
-## 支持的 .NET 版本
+## 目标框架（2026-12-12 核对）
 
 - .NET 6.0 Windows
 - .NET 7.0 Windows
 - .NET 8.0 Windows
 - .NET 9.0 Windows
+- .NET 10.0 Windows
 
 ## 安装
 
 ```bash
-dotnet add package Common.Windows.Core --version 0.0.6
+dotnet add package Common.Windows.Core --version 0.1.0
 ```
 
 ## 功能特性
@@ -26,12 +27,13 @@ dotnet add package Common.Windows.Core --version 0.0.6
 - 获取主硬盘序列号
 - 获取 MAC 地址
 - 获取 BIOS 序列号
-- 生成设备指纹（SHA256 哈希）
+- 获取主板序列号、系统 UUID、处理器名称、物理内存及磁盘列表
+- 生成旧版或 V2 设备指纹（SHA-256）
 - 检测软件安装状态
 
 ### 2. 网络检测 (NetWorkHelper)
 
-检测网络连接状态的两种方式：
+列出网卡、IPv4 地址和网关，支持异步 Ping 和单个服务的 TCP 连通性检测。保留以下旧入口。
 
 - Ping 方式检测（简单易用）
 - Win32 API 检测（返回系统报告的连接状态）
@@ -57,9 +59,14 @@ dotnet add package Common.Windows.Core --version 0.0.6
 
 封装常用的 Win32 API 调用：
 
-- Netbios API
+- 已弃用的 NetBIOS 接口，仅保留旧版兼容性
 - Shell 变更通知
 - 网络状态检测
+
+### 7. 系统信息和安装清单
+
+- `SystemInfoHelper` 查询 Windows 版本、架构、运行时长、远程会话和电源状态。
+- `SoftwareHelper` 读取当前用户与本机登记的卸载项，支持按显示名称查询。
 
 ## 使用示例
 
@@ -82,9 +89,26 @@ var macAddress = HardwareInfo.GetMacAddress();
 
 // 获取 BIOS 序列号
 var biosSerial = HardwareInfo.GetBiosSerial();
+
+// 批量查看时一次采集，避免重复查询同一个硬件字段
+var hardware = HardwareInfo.GetHardwareInfo();
+var memoryBytes = hardware.Memory.TotalBytes;
+var disks = hardware.Disks;
+```
+
+### 系统信息
+
+```csharp
+var system = SystemInfoHelper.GetSystemInfo();
+var build = system.OperatingSystem.Version.Build;
+var bootUtc = system.BootTime;
+var sessionIsRemote = system.IsRemoteSession;
+int? batteryPercent = system.PowerStatus.BatteryPercent;
 ```
 
 ### 生成设备指纹
+
+旧许可证继续使用原来的算法，原始输入顺序和格式保持不变。
 
 ```csharp
 // 使用默认硬件信息生成指纹
@@ -94,7 +118,34 @@ var fingerprint = HardwareInfo.GenerateFingerprint();
 var customFingerprint = HardwareInfo.GenerateFingerprint("customData1", "customData2");
 ```
 
+新许可证可使用 V2。返回值为 `v2:` 加 64 个小写十六进制字符。签发和验签时使用完整字符串，按许可证中已签名的版本选择算法。旧摘要无法直接换算成新版摘要，需要重新采集并签发。
+
+```csharp
+// 默认使用系统 UUID、主板序列号和 BIOS 序列号
+var deviceId = HardwareInfo.GenerateFingerprintV2();
+
+// 需要绑定网卡时显式启用，此后增删网卡可能改变指纹
+var withMac = HardwareInfo.GenerateFingerprintV2(new FingerprintOptions { IncludeMacAddress = true });
+
+// 自定义值保留原始顺序、大小写和空白，不读取硬件
+var customId = HardwareInfo.GenerateFingerprintV2("产品编号", "设备编号");
+```
+
+- 默认模式过滤全零 UUID 和常见厂商占位值。没有有效硬件标识会抛出 `InvalidOperationException`，调用方应提示重新采集或走人工授权流程。
+- 自定义模式为每个字段写入 UTF-8 字节长度，`("ab", "c")` 与 `("a", "bc")` 的指纹不同。显式传入空数组、全空白值、包含 null 或无效 Unicode 的数组会抛出 `ArgumentException` 或其派生异常。
+- 设备指纹无法保证全局唯一。不要将硬件序列号、完整快照或授权数据写入日志。
+
 ### 检测软件安装
+
+```csharp
+var installed = SoftwareHelper.GetInstalledSoftware();
+var matches = SoftwareHelper.FindInstalledSoftware("Visual Studio");
+var exists = SoftwareHelper.IsInstalled("Visual Studio");
+var version = SoftwareHelper.GetSoftwareVersion("Visual Studio");
+var location = SoftwareHelper.GetInstallLocation("Visual Studio");
+```
+
+按显示名称做忽略大小写的子串查找，完全匹配优先，再按当前用户、本机的顺序返回。查询版本或目录取第一项，缺失时返回空字符串。软件未登记卸载项时无法通过此方法发现。需要确认磁盘上文件存在时可使用旧入口。
 
 从本机 `HKLM` 的卸载项中按显示名称匹配软件，忽略大小写。第二个参数是安装目录下的相对路径，不接受绝对路径和 `..` 路径段。找不到对应文件时返回 `false`，输出路径为空字符串。
 
@@ -115,6 +166,20 @@ bool isOnline = NetWorkHelper.PingCheckNet();
 // 使用 Win32 API 检测网络
 bool isAvailable = NetWorkHelper.IsNetworkAvailable();
 ```
+
+异步调用示例使用本机回环地址。将端口替换为实际服务端口。
+
+```csharp
+var adapters = NetWorkHelper.GetNetworkAdapters();
+var localAddresses = NetWorkHelper.GetLocalIPv4Addresses();
+var gateway = NetWorkHelper.GetDefaultGateway();
+var timeout = TimeSpan.FromSeconds(3);
+using var cancellation = new CancellationTokenSource();
+var replied = await NetWorkHelper.PingAsync("127.0.0.1", timeout, cancellation.Token);
+var reachable = await NetWorkHelper.CheckTcpConnectionAsync("127.0.0.1", 8080, timeout, cancellation.Token);
+```
+
+超时范围为 1 至 2147483647 毫秒，包含名称解析。超时或网络不可达时返回 `false`，主动取消抛出 `OperationCanceledException`。TCP 检查只确认可以建立连接。网关取运行中的非回环接口配置的首个 IPv4 网关，缺失时为 `null`，多网卡时具体路由由系统选择。
 
 ### 键盘鼠标锁定
 
@@ -184,8 +249,8 @@ var specificWindows = WindowEnumerator.FindAll(w =>
 1. **硬件信息获取**
    - 部分 WMI 查询可能需要管理员权限
    - 虚拟机环境下的硬件信息可能与物理机不同
-   - 默认按 CPU、BIOS、索引为 0 的磁盘、MAC 地址的顺序拼接，读取失败的字段为空字符串
-   - 为兼容既有授权，字段之间没有分隔符。`("ab", "c")` 和 `("a", "bc")` 会生成相同指纹。硬件信息全部缺失时也会得到固定值，不能仅凭指纹判断设备唯一性
+   - 旧版指纹默认按 CPU、BIOS、索引为 0 的磁盘、MAC 地址的顺序拼接，读取失败的字段为空字符串
+   - 为兼容既有授权，旧版字段之间没有分隔符。`("ab", "c")` 和 `("a", "bc")` 会生成相同指纹。硬件信息全部缺失时也会得到固定值，不能仅凭指纹判断设备唯一性
 
 2. **网络检测**
    - `PingCheckNet()` 会向 `www.baidu.com` 发送请求，结果可能受防火墙影响
@@ -205,29 +270,18 @@ var specificWindows = WindowEnumerator.FindAll(w =>
 
 ## 本地测试
 
-默认测试不锁定键盘鼠标。需要验证本机 WMI 查询和默认指纹时，在运行测试的进程中设置 `COMMON_WINDOWS_CORE_TEST_WMI=1`，未设置时跳过这 5 项测试。
+默认测试不锁定键盘鼠标。需要验证本机 WMI 查询和默认指纹时，在运行测试的进程中设置 `COMMON_WINDOWS_CORE_TEST_WMI=1`，未设置时跳过依赖 WMI 的用例。
 
-## 版本历史
+## 当前版本
 
-### 0.0.6 (最新)
-- 优化生成指纹的方法
+### 0.1.0
 
-### 0.0.5
-- 更新生成指纹的方法
+- 新增 V2 设备指纹，保留旧指纹和已有授权校验方式。
+- 新增硬件与系统快照、网卡信息、异步连通性检查及当前用户和本机的软件查询。
+- 增加 .NET 10 Windows 目标。旧 NetBIOS 接口标记为弃用。
+- 修复安装路径、窗口标题和最小化判断、键鼠操作结果误报，改进资源释放。
 
-### 0.0.4
-- 信息获取增加异常处理
-
-### 0.0.3
-- 优化设备信息获取
-- 增加生成设备指纹方法
-
-### 0.0.2
-- 支持 .NET 7、.NET 8、.NET 9
-
-### 0.0.1
-- 初始版本
-- 仅支持 .NET 6
+[查看完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Common.Windows.Core/CHANGELOG.md)
 
 ## 许可证
 

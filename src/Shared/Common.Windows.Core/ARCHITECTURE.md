@@ -7,15 +7,32 @@ Common.Windows.Core 是一个专门为 Windows 平台设计的 .NET 工具类库
 ## 设计目标
 
 1. **简化 Windows API 调用** - 将复杂的 Win32 API 和 WMI 查询封装为简单的静态方法
-2. **跨版本兼容** - 支持 .NET 6/7/8/9 多个版本
+2. **跨版本兼容** - 目标为 .NET 6/7/8/9/10 Windows（2026-12-12 核对）
 3. **统一异常处理** - 提供一致的错误处理机制
 4. **可扩展性** - 模块化设计，各功能独立
+
+## 0.1.0 接口设计
+
+本次以新增接口的方式扩展包，保留 0.0.6 的公开签名和默认指纹输出。新增 .NET 10 Windows 目标，原有框架继续使用各自版本的 System.Management。NetBIOS 入口和相关类型只发出弃用警告。
+
+| 入口 | 输入、结果与失败约定 |
+| --- | --- |
+| `HardwareInfo.GenerateFingerprintV2` | 无参读取硬件，`FingerprintOptions` 可选择加入 MAC。自定义字符串按原顺序编码，显式传入空数组或全空值抛出 `ArgumentException`，硬件标识均无效抛出 `InvalidOperationException`。签名覆盖整个 `v2:` 前缀与摘要。 |
+| `HardwareInfo.GetHardwareInfo()` | 同步采集硬件快照，复用同次处理器与磁盘查询。单独提供主板、UUID、CPU 名称、物理内存和磁盘查询。 |
+| `SystemInfoHelper.GetSystemInfo()` | 获取操作系统版本与架构、启动时间估计值（UTC）、运行时长、远程会话及电源状态。系统无法提供电量时使用可空值。 |
+| `NetWorkHelper` | 使用系统网卡信息列出地址和 IPv4 网关。异步 Ping 和单个服务 TCP 连通性检查传入超时与取消令牌，超时或网络不可达返回 false，调用方取消则抛出取消异常。 |
+| `SoftwareHelper` | 只读查询当前用户及本机的卸载项，区分注册表视图，按显示名称忽略大小写匹配。旧 `CheckInstall` 继续只查本机并验证文件存在。 |
 
 ## 项目结构
 
 ```
 Common.Windows.Core/
 ├── HardwareInfo.cs              # 硬件信息获取
+├── SystemInfoHelper.cs          # 系统快照和电源状态
+├── SoftwareHelper.cs            # 用户与本机卸载项
+├── Models/                      # 查询结果模型
+├── Options/                     # 指纹选项
+├── Internal/                    # WMI、Win32 原生结构与 V2 编码
 ├── NetWorkHelper.cs             # 网络连接检测
 ├── BlockKeyboardHelper.cs       # 键盘鼠标锁定（类名实际为 BlockKeyboardMouseHelper）
 ├── WindowsPermissionHelper.cs   # Windows 权限检测
@@ -68,13 +85,21 @@ using var items = searcher.Get();
 | Win32_NetworkAdapter | 网络适配器 | MACAddress |
 | Win32_BIOS | BIOS 信息 | SerialNumber |
 
-#### 设备指纹生成
+#### 旧版设备指纹生成
 
 1. 未传入参数时，依次读取 CPU 编号、BIOS 序列号、索引为 0 的磁盘序列号和首个具有 MAC 地址的网卡的地址。WMI 查询只取第一行，读取失败的字段使用空字符串。
 2. 指定一个或多个值时，直接按参数顺序拼接，跳过硬件查询。两种方式都保留原始空白，不加分隔符。
 3. 追加 `WindowsConfigConst.Salt`，对 UTF-8 字节调用 `SHA256.HashData`，将结果转为 64 个小写十六进制字符。修改顺序、序列化方式或盐值会使既有授权对应的指纹发生变化。
 
+#### V2 设备指纹
+
+1. 硬件模式依次使用 `Win32_ComputerSystemProduct.UUID`、`Win32_BaseBoard.SerialNumber` 和 `Win32_BIOS.SerialNumber`。UUID 统一为小写连字符格式，序列号去除首尾空白并转大写。过滤无效字段后保留其空位置。如果启用网卡选项，排除回环和隧道，追加去重并按序排列的有效 MAC，虚拟网卡也可能参与。
+2. 自定义模式不读取硬件，不调整空白、大小写和顺序。首字段为 `Common.Windows.Core/v2/custom` 或 `Common.Windows.Core/v2/hardware`，用于区分两种来源。
+3. 每个字段（含首字段）使用 4 字节大端长度加严格 UTF-8 字节，长度按字节计。顺序累加 SHA-256，返回 `v2:` 加小写十六进制摘要。签名和验签由调用方负责，旧版和新版摘要不可互相转换。
+
 #### 软件安装检测
+
+`SoftwareHelper` 先查 HKCU，再查 HKLM。相同用户卸载项可能在两个视图出现，按子键名和登记内容去重。精确名称匹配在前，其余子串匹配按读取顺序保留。查询只读取登记信息。
 
 `CheckInstall` 只读访问 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`。按 [Windows 注册表视图](https://learn.microsoft.com/en-us/windows/win32/winprog64/accessing-an-alternate-registry-view)先查 32 位视图，在 64 位系统上再查 64 位视图。
 
@@ -83,6 +108,10 @@ using var items = searcher.Get();
 - 仅在文件存在时写入输出路径并停止枚举。没有匹配项时返回 `false` 和空字符串。
 
 ### 2. 网络检测模块 (NetWorkHelper)
+
+`GetNetworkAdapters()` 使用 `NetworkInterface` 获取网卡和地址，不调用 NetBIOS。网关取运行中非回环接口登记的第一个 IPv4 网关，不能据此推断特定目标的路由。
+
+`PingAsync` 与 `CheckTcpConnectionAsync` 共享超时和调用方取消处理。Ping 仅尝试解析结果中的第一个地址。.NET 8 及以上向 Ping 传入取消令牌，.NET 6/7 在请求发出后可取消等待，底层 ICMP 请求仍可能持续到超时。
 
 #### 架构设计
 
@@ -286,7 +315,7 @@ public struct AdapterStatus
 | 技术 | 用途 |
 |------|------|
 | **C#** | 主要开发语言 |
-| **.NET 6/7/8/9** | 目标框架 |
+| **.NET 6/7/8/9/10 Windows** | 目标框架 |
 | **P/Invoke** | 调用 Win32 API |
 | **WMI** | 硬件信息查询 |
 | **SHA256** | 设备指纹哈希 |
@@ -341,14 +370,11 @@ public readonly struct WindowInfo { ... }
 
 ### 添加新硬件信息获取方法
 
-仅需返回首条记录的字段时，复用 `ReadFirstProperty`。新字段不自动加入默认指纹。
+仅需返回首条记录的字段时，复用 `WmiHelper.ReadFirstProperty`。新字段不自动加入默认指纹。
 
 ### 添加新的 Win32 API 封装
 
-```csharp
-[DllImport("user32.dll")]
-public static extern bool YourNewApi(int parameter);
-```
+新增的底层接口和结构放入 `Internal/NativeMethods.cs`。公开方法将原生值转成具名模型，例如电量未知时返回 null。原生内存或电源查询失败时保留 Win32 错误码。
 
 ## 最佳实践
 
@@ -378,7 +404,7 @@ var appFingerprint = HardwareInfo.GenerateFingerprint(
 
 ## 未来扩展方向
 
-1. **更多硬件信息** - 主板序列号、显卡信息等
+1. **更多硬件信息** - 显卡信息等
 2. **更多窗口操作** - 窗口置顶、最小化、最大化等
 3. **进程管理** - 进程枚举、启动、关闭等
 4. **注册表操作** - 更完善的注册表读写封装

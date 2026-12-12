@@ -39,6 +39,31 @@ public class HardwareInfoTest
     }
 
     [WmiFact]
+    public void HardwareSnapshot_UsesTheSameFieldsAsIndividualQueries()
+    {
+        var snapshot = HardwareInfo.GetHardwareInfo();
+        AssertFirstValue("Win32_BaseBoard", "SerialNumber", snapshot.MotherboardSerial);
+        AssertFirstValue("Win32_ComputerSystemProduct", "UUID", snapshot.SystemUuid);
+        AssertFirstValue("Win32_Processor", "Name", snapshot.CpuName);
+        AssertFirstValue("Win32_Processor", "ProcessorId", snapshot.CpuId);
+        Assert.True(snapshot.Memory.TotalBytes > 0);
+        Assert.True(snapshot.Disks.Select(d => d.Index).SequenceEqual(snapshot.Disks.Select(d => d.Index).OrderBy(i => i)));
+        var primary = snapshot.Disks.FirstOrDefault(d => d.Index == 0);
+        AssertFirstValue("Win32_DiskDrive WHERE Index = 0", "SerialNumber", primary?.SerialNumber ?? string.Empty);
+    }
+
+    [WmiFact]
+    public void SystemSnapshot_ReportsRuntimeAndWindowsState()
+    {
+        var snapshot = SystemInfoHelper.GetSystemInfo();
+        Assert.False(string.IsNullOrWhiteSpace(snapshot.OperatingSystem.Name));
+        Assert.Equal(Environment.OSVersion.Version, snapshot.OperatingSystem.Version);
+        Assert.Equal(TimeSpan.Zero, snapshot.BootTime.Offset);
+        Assert.Equal(SystemInfoHelper.IsRemoteSession(), snapshot.IsRemoteSession);
+        Assert.NotNull(snapshot.PowerStatus);
+    }
+
+    [WmiFact]
     public void GenerateFingerprint_UsesOriginalHardwareOrder()
     {
         var expected = HardwareInfo.GenerateFingerprint(HardwareInfo.GetCpuId(), HardwareInfo.GetBiosSerial(),
