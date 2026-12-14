@@ -6,10 +6,10 @@
 
 ```bash
 # Package Manager
-Install-Package Azrng.DataAccess -Version 1.0.0-beta6
+Install-Package Azrng.DataAccess -Version 1.0.0-beta7
 
 # .NET CLI
-dotnet add package Azrng.DataAccess --version 1.0.0-beta6
+dotnet add package Azrng.DataAccess --version 1.0.0-beta7
 ```
 
 ## 快速开始
@@ -27,6 +27,24 @@ var user = await dbHelper.QueryFirstOrDefaultAsync<User>(
     "SELECT * FROM Users WHERE UserId = @UserId",
     new { UserId = 1 });
 ```
+
+### 命令超时与取消
+
+`commandTimeout` 的单位是秒，传 `null` 沿用默认设置。调用方可将面板的停止按钮绑定到 `source.Cancel()`，或直接传入请求的取消令牌。超时和取消的实际响应时间取决于数据库驱动。
+
+```csharp
+using var source = new CancellationTokenSource();
+var token = source.Token;
+var argsForQuery = new { Id = 1 };
+var rows = await dbHelper.QueryArrayAsync("SELECT * FROM Users WHERE UserId = @Id",
+    argsForQuery, header: true, commandTimeout: 15, cancellationToken: token);
+var count = await dbHelper.ExecuteAsync("UPDATE Users SET Active = @Active WHERE UserId = @Id",
+    new { Id = 1, Active = true }, commandTimeout: 15, cancellationToken: token);
+```
+
+使用新重载时须显式传入前面的参数，无 SQL 参数时传 `null`。直接实现 `IDbHelper` 的第三方类需要实现新重载，否则调用新重载会抛出 `NotSupportedException`。
+
+本地集成测试从环境变量 `AZRNG_DATAACCESS_PG_CONN` 读取 PostgreSQL 测试连接串，未设置时跳过真实数据库用例。
 
 ### 在宿主中注册依赖注入
 
@@ -171,12 +189,10 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 
 ## 当前版本
 
-### 1.0.0-beta6
+### 1.0.0-beta7
 
-- 修复动态 SQL 嵌套条件、首项 `OR` 和带表名前缀或引号的字段参数绑定问题。
-- 修复大页码分页溢出，减少查询结果的重复复制。
-- 连接串解析失败且无法确定带引号的凭据边界时，整体脱敏。
-- 动态分页的页码和每页条数必须为正数。标量比较只接受一个有效值，多值匹配请使用 `In` 或 `NotIn`。
+- `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。
+- 上述两个方法及 `QueryAsync<T>`、`GetSplitPageDataAsync<T>` 支持取消令牌，保留原有签名。
 
 [完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.DataAccess/CHANGELOG.md)
 

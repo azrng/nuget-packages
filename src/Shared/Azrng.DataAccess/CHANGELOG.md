@@ -1,5 +1,10 @@
 # Azrng.DataAccess 变更记录
 
+### 1.0.0-beta7
+
+- `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。
+- 上述两个方法及 `QueryAsync<T>`、`GetSplitPageDataAsync<T>` 支持取消令牌，保留原有签名。
+
 ### 1.0.0-beta6
 
 - 修复动态 SQL 嵌套条件、首项 `OR` 和带表名前缀或引号的字段参数绑定问题。

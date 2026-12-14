@@ -42,6 +42,11 @@ namespace Azrng.DataAccess
         /// <returns></returns>
         Task<object[][]> QueryArrayAsync(string sql, object? parameters = null, bool header = true);
 
+        /// <summary>按指定命令超时（秒，空值沿用默认设置）执行，支持通过取消令牌中止操作。</summary>
+        Task<object[][]> QueryArrayAsync(string sql, object? parameters, bool header, int? commandTimeout,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现未提供命令超时与取消支持。");
+
         /// <summary>
         /// 查询首行首列
         /// </summary>
@@ -61,6 +66,10 @@ namespace Azrng.DataAccess
         /// <returns></returns>
         Task<List<T>> QueryAsync<T>(string sql, object? parameter = null, int? commandTimeout = null);
 
+        /// <summary>按指定命令超时（秒，空值沿用默认设置）执行，支持通过取消令牌中止操作。</summary>
+        Task<List<T>> QueryAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken)
+            => throw new NotSupportedException("当前数据库实现未提供命令超时与取消支持。");
+
         /// <summary>
         /// 执行操作
         /// </summary>
@@ -68,6 +77,10 @@ namespace Azrng.DataAccess
         /// <param name="parameter"></param>
         /// <returns></returns>
         Task<int> ExecuteAsync(string sql, object? parameter = null);
+
+        /// <summary>按指定命令超时（秒，空值沿用默认设置）执行，支持通过取消令牌中止操作。</summary>
+        Task<int> ExecuteAsync(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现未提供命令超时与取消支持。");
 
         /// <summary>
         /// 根据sql获取总页数
@@ -100,6 +113,11 @@ namespace Azrng.DataAccess
         Task<IEnumerable<T>> GetSplitPageDataAsync<T>(string sourceSql, int pageIndex, int pageSize,
                                                       object? param = null, string? orderColumn = null, string? orderDirection = null,
                                                       int? commandTimeout = null);
+
+        /// <summary>按指定命令超时（秒，空值沿用默认设置）执行，支持通过取消令牌中止操作。</summary>
+        Task<IEnumerable<T>> GetSplitPageDataAsync<T>(string sourceSql, int pageIndex, int pageSize,
+            object? param, string? orderColumn, string? orderDirection, int? commandTimeout, CancellationToken cancellationToken)
+            => throw new NotSupportedException("当前数据库实现未提供命令超时与取消支持。");
 
         /// <summary>
         /// 构建分页sql

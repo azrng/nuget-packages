@@ -2,7 +2,6 @@ using Azrng.Core.Model;
 using ClickHouse.Client.ADO;
 using ClickHouse.Client.ADO.Parameters;
 using ClickHouse.Client.Numerics;
-using Dapper;
 using System;
 using System.Data.Common;
 
@@ -22,39 +21,11 @@ namespace Azrng.DataAccess.Helper
             return new ClickHouseConnection(ConnectionString);
         }
 
-        public override async Task<object[][]> QueryArrayAsync(string sql, object? parameters = null, bool header = true)
-        {
-            var rows = new List<object[]>();
+        public override Task<object[][]> QueryArrayAsync(string sql, object? parameters = null, bool header = true)
+            => QueryArrayAsync(sql, parameters, header, null);
 
-            await using var conn = GetConnection();
-            await using var reader = await conn.ExecuteReaderAsync(sql, parameters).ConfigureAwait(false);
-
-            if (header)
-            {
-                var columns = new List<string>();
-
-                for (var i = 0; i < reader.FieldCount; i++)
-                {
-                    columns.Add(reader.GetName(i));
-                }
-
-                rows.Add(columns.ToArray());
-            }
-
-            while (await reader.ReadAsync().ConfigureAwait(false))
-            {
-                var row = new object[reader.FieldCount];
-
-                for (var i = 0; i < reader.FieldCount; i++)
-                {
-                    row[i] = ConvertReaderValueObject(reader[i], reader.GetFieldType(i)) ?? DBNull.Value;
-                }
-
-                rows.Add(row);
-            }
-
-            return rows.ToArray();
-        }
+        private protected override object ReadArrayValue(DbDataReader reader, int index)
+            => ConvertReaderValueObject(reader[index], reader.GetFieldType(index)) ?? DBNull.Value;
 
         public override DbParameter SetParameter(string key, object value)
         {

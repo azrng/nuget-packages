@@ -66,22 +66,65 @@ namespace Azrng.DataAccess.Helper
 
         public abstract Task<object[][]> QueryArrayAsync(string sql, object? parameters = null, bool header = true);
 
+        private protected virtual object ReadArrayValue(DbDataReader reader, int index) => reader[index];
+
+        /// <inheritdoc/>
+        public virtual async Task<object[][]> QueryArrayAsync(string sql, object? parameters, bool header, int? commandTimeout,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var conn = GetConnection();
+            var command = new CommandDefinition(sql, parameters, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            await using var reader = await conn.ExecuteReaderAsync(command).ConfigureAwait(false);
+            var rows = new List<object[]>();
+            if (header)
+            {
+                var columns = new string[reader.FieldCount];
+                for (var i = 0; i < columns.Length; i++)
+                    columns[i] = reader.GetName(i);
+                rows.Add(columns);
+            }
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var row = new object[reader.FieldCount];
+                for (var i = 0; i < row.Length; i++)
+                    row[i] = ReadArrayValue(reader, i);
+                rows.Add(row);
+            }
+
+            return rows.ToArray();
+        }
+
         public async Task<T?> QueryScalarAsync<T>(string sql, object? parameter = null)
         {
             await using var conn = GetConnection();
             return await conn.ExecuteScalarAsync<T>(sql, parameter);
         }
 
-        public async Task<int> ExecuteAsync(string sql, object? parameter = null)
+        public Task<int> ExecuteAsync(string sql, object? parameter = null)
+            => ExecuteAsync(sql, parameter, null);
+
+        /// <inheritdoc/>
+        public async Task<int> ExecuteAsync(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await using var conn = GetConnection();
-            return await conn.ExecuteAsync(sql, parameter);
+            var command = new CommandDefinition(sql, parameter, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            return await conn.ExecuteAsync(command);
         }
 
-        public async Task<List<T>> QueryAsync<T>(string sql, object? parameter = null, int? commandTimeout = null)
+        public Task<List<T>> QueryAsync<T>(string sql, object? parameter = null, int? commandTimeout = null)
+            => QueryAsync<T>(sql, parameter, commandTimeout, default);
+
+        /// <inheritdoc/>
+        public async Task<List<T>> QueryAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await using var conn = GetConnection();
-            return (await conn.QueryAsync<T>(sql, parameter, commandTimeout: commandTimeout)).AsList();
+            var command = new CommandDefinition(sql, parameter, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            return (await conn.QueryAsync<T>(command)).AsList();
         }
 
         public virtual async Task<int> GetDataCountAsync(string sourceSql, object? param = null)
@@ -94,7 +137,7 @@ namespace Azrng.DataAccess.Helper
 
         public virtual string BuildDataCountSql(string sourceSql) => $"select count(*) from ({sourceSql}) ret";
 
-        public async Task<IEnumerable<T>> GetSplitPageDataAsync<T>(
+        public Task<IEnumerable<T>> GetSplitPageDataAsync<T>(
             string sourceSql,
             int pageIndex,
             int pageSize,
@@ -102,9 +145,15 @@ namespace Azrng.DataAccess.Helper
             string? orderColumn = null,
             string? orderDirection = null,
             int? commandTimeout = null)
+            => GetSplitPageDataAsync<T>(sourceSql, pageIndex, pageSize, param, orderColumn, orderDirection, commandTimeout, default);
+
+        /// <inheritdoc/>
+        public async Task<IEnumerable<T>> GetSplitPageDataAsync<T>(string sourceSql, int pageIndex, int pageSize,
+            object? param, string? orderColumn, string? orderDirection, int? commandTimeout, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var dataSql = BuildSplitPageSql(sourceSql, pageIndex, pageSize, orderColumn, orderDirection);
-            return await QueryAsync<T>(dataSql, param, commandTimeout);
+            return await QueryAsync<T>(dataSql, param, commandTimeout, cancellationToken);
         }
 
         public virtual string BuildSplitPageSql(
