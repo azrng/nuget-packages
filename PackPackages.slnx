@@ -1,8 +1,8 @@
 <Solution>
   <Folder Name="/Shared/">
     <Project Path="src\Shared\Common.Email\Common.Email.csproj" />
-    <Project Path="src\Shared\Common.QRCode\Common.QRCode.csproj" />
-    <Project Path="src\Shared\CommonCollect\CommonCollect.csproj" />
+    <!-- <Project Path="src\Shared\Common.QRCode\Common.QRCode.csproj" /> -->
+    <!-- <Project Path="src\Shared\CommonCollect\CommonCollect.csproj" /> -->
     <Project Path="src\Shared\StudyUse\StudyUse.csproj" />
   </Folder>
   <Folder Name="/Shared/AspNetCore/">
