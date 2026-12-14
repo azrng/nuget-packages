@@ -4,6 +4,10 @@
 
 - `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。
 - 上述两个方法及 `QueryAsync<T>`、`GetSplitPageDataAsync<T>` 支持取消令牌，保留原有签名。
+- 新增 `OpenSessionAsync`，可在同一连接上执行多条命令并管理事务。
+- 新增 `QueryArrayLimitedAsync`，按数据行数限制结果并返回 `WasTruncated`。
+- 连接测试支持取消，数据源配置新增 `ConnectTimeout`。
+- `QueryScalarAsync<T>`、`QueryFirstAsync<T>`、`QueryFirstOrDefaultAsync<T>` 和 `GetDataCountAsync` 新增命令超时与取消重载。
 
 ### 1.0.0-beta6
 

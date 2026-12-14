@@ -38,31 +38,78 @@ namespace Azrng.DataAccess.Helper
         /// </summary>
         protected abstract DbConnection GetConnection();
 
-        public async Task<bool> ConnectionTestAsync()
+        public Task<bool> ConnectionTestAsync() => ConnectionTestAsync(default);
+
+        /// <inheritdoc/>
+        public async Task<bool> ConnectionTestAsync(CancellationToken cancellationToken)
         {
             try
             {
-                await using var conn = GetConnection();
-                await conn.OpenAsync();
+                await using var conn = await OpenSessionAsync(cancellationToken);
                 return true;
             }
             catch (Exception)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 return false;
             }
         }
 
-        private async Task<T?> QueryFirstBaseAsync<T>(string sql, object? parameter, bool orDefault)
+        /// <inheritdoc/>
+        public async Task<DbConnection> OpenSessionAsync(CancellationToken cancellationToken = default)
         {
-            await using var conn = GetConnection();
-            return orDefault
-                ? await conn.QueryFirstOrDefaultAsync<T>(sql, parameter)
-                : await conn.QueryFirstAsync<T>(sql, parameter);
+            cancellationToken.ThrowIfCancellationRequested();
+            var conn = GetConnection();
+            Task? opening = null;
+            try
+            {
+                opening = conn.OpenAsync(cancellationToken);
+                await opening.WaitAsync(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                return conn;
+            }
+            catch (OperationCanceledException) when (opening is { IsCompleted: false })
+            {
+                // 部分驱动在握手阶段忽略取消。先结束调用方等待，避免并发释放正在打开的连接。
+                _ = DisposeAfterOpenAsync(conn, opening);
+                throw;
+            }
+            catch
+            {
+                await conn.DisposeAsync();
+                throw;
+            }
         }
 
-        public Task<T?> QueryFirstAsync<T>(string sql, object? parameter = null) => QueryFirstBaseAsync<T>(sql, parameter, false);
+        private static async Task DisposeAfterOpenAsync(DbConnection conn, Task opening)
+        {
+            await opening.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await conn.DisposeAsync().AsTask().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
 
-        public Task<T?> QueryFirstOrDefaultAsync<T>(string sql, object? parameter = null) => QueryFirstBaseAsync<T>(sql, parameter, true);
+        public Task<T?> QueryFirstAsync<T>(string sql, object? parameter = null)
+            => QueryFirstAsync<T>(sql, parameter, null);
+
+        /// <inheritdoc/>
+        public async Task<T?> QueryFirstAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var conn = GetConnection();
+            var command = new CommandDefinition(sql, parameter, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            return await conn.QueryFirstAsync<T>(command);
+        }
+
+        public Task<T?> QueryFirstOrDefaultAsync<T>(string sql, object? parameter = null)
+            => QueryFirstOrDefaultAsync<T>(sql, parameter, null);
+
+        /// <inheritdoc/>
+        public async Task<T?> QueryFirstOrDefaultAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var conn = GetConnection();
+            var command = new CommandDefinition(sql, parameter, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            return await conn.QueryFirstOrDefaultAsync<T>(command);
+        }
 
         public abstract Task<object[][]> QueryArrayAsync(string sql, object? parameters = null, bool header = true);
 
@@ -71,6 +118,18 @@ namespace Azrng.DataAccess.Helper
         /// <inheritdoc/>
         public virtual async Task<object[][]> QueryArrayAsync(string sql, object? parameters, bool header, int? commandTimeout,
             CancellationToken cancellationToken = default)
+            => (await ReadArrayAsync(sql, parameters, header, null, commandTimeout, cancellationToken)).Rows;
+
+        /// <inheritdoc/>
+        public async Task<ArrayQueryResult> QueryArrayLimitedAsync(string sql, int maxFetchRows, object? parameters = null,
+            bool header = true, int? commandTimeout = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFetchRows);
+            return await ReadArrayAsync(sql, parameters, header, maxFetchRows, commandTimeout, cancellationToken);
+        }
+
+        private async Task<ArrayQueryResult> ReadArrayAsync(string sql, object? parameters, bool header,
+            int? maxFetchRows, int? commandTimeout, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var conn = GetConnection();
@@ -85,22 +144,34 @@ namespace Azrng.DataAccess.Helper
                 rows.Add(columns);
             }
 
+            var dataRows = 0;
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // 只有实际读到第 N+1 行才能判定截断，额外一行不分配结果数组。
+                if (dataRows == maxFetchRows)
+                    return new ArrayQueryResult(rows.ToArray(), true);
+
                 var row = new object[reader.FieldCount];
                 for (var i = 0; i < row.Length; i++)
                     row[i] = ReadArrayValue(reader, i);
                 rows.Add(row);
+                dataRows++;
             }
 
-            return rows.ToArray();
+            return new ArrayQueryResult(rows.ToArray(), false);
         }
 
-        public async Task<T?> QueryScalarAsync<T>(string sql, object? parameter = null)
+        public Task<T?> QueryScalarAsync<T>(string sql, object? parameter = null)
+            => QueryScalarAsync<T>(sql, parameter, null);
+
+        /// <inheritdoc/>
+        public async Task<T?> QueryScalarAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await using var conn = GetConnection();
-            return await conn.ExecuteScalarAsync<T>(sql, parameter);
+            var command = new CommandDefinition(sql, parameter, commandTimeout: commandTimeout, cancellationToken: cancellationToken);
+            return await conn.ExecuteScalarAsync<T>(command);
         }
 
         public Task<int> ExecuteAsync(string sql, object? parameter = null)
@@ -127,10 +198,15 @@ namespace Azrng.DataAccess.Helper
             return (await conn.QueryAsync<T>(command)).AsList();
         }
 
-        public virtual async Task<int> GetDataCountAsync(string sourceSql, object? param = null)
+        public virtual Task<int> GetDataCountAsync(string sourceSql, object? param = null)
+            => GetDataCountAsync(sourceSql, param, null);
+
+        /// <inheritdoc/>
+        public virtual async Task<int> GetDataCountAsync(string sourceSql, object? param, int? commandTimeout, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var countSql = BuildDataCountSql(sourceSql);
-            return await QueryScalarAsync<int>(countSql, param);
+            return await QueryScalarAsync<int>(countSql, param, commandTimeout, cancellationToken);
         }
 
         public abstract DbParameter SetParameter(string key, object value);

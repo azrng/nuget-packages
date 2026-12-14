@@ -46,6 +46,37 @@ var count = await dbHelper.ExecuteAsync("UPDATE Users SET Active = @Active WHERE
 
 本地集成测试从环境变量 `AZRNG_DATAACCESS_PG_CONN` 读取 PostgreSQL 测试连接串，未设置时跳过真实数据库用例。
 
+### 连接、会话和结果行数
+
+`DataSourceConfig.ConnectTimeout` 设置建连超时秒数，须大于零，默认沿用驱动设置。支持 PostgreSQL、MySQL、SQL Server 和 Oracle。SQLite、ClickHouse 显式设置时会抛出 `NotSupportedException`。直接传连接串时请使用驱动对应的配置。连接测试失败或超时返回 `false`，调用方取消时抛出 `OperationCanceledException`。如果驱动未及时响应取消，调用方先结束等待，库在建连操作结束后释放连接。
+
+```csharp
+var connected = await dbHelper.ConnectionTestAsync(token);
+var result = await dbHelper.QueryArrayLimitedAsync(
+    "SELECT * FROM Users", maxFetchRows: 500, commandTimeout: 15, cancellationToken: token);
+var rowsToDisplay = result.Rows;
+var showLimitNotice = result.WasTruncated;
+```
+
+表头不计入上限。读到第 501 条数据才会标记截断。该方法限制客户端保留的数据行数，驱动释放读取器时仍可能读取剩余数据。大查询建议同时使用数据库分页和命令超时。原 `QueryArrayAsync` 仍返回全部行。
+
+每次单独调用 `dbHelper` 查询或执行都会获取独立连接。需要跨命令保留事务时，使用 `OpenSessionAsync` 获取连接，并让所有命令显式使用同一个事务。下面的示例适用于支持事务的数据库。
+
+```csharp
+await using var session = await dbHelper.OpenSessionAsync(token);
+await using var transaction = await session.BeginTransactionAsync(token);
+await using var command = session.CreateCommand();
+command.Transaction = transaction;
+command.CommandTimeout = 15;
+command.CommandText = "SELECT COUNT(*) FROM Users";
+var total = await command.ExecuteScalarAsync(token);
+command.CommandText = "SELECT COUNT(*) FROM Orders";
+var orderTotal = await command.ExecuteScalarAsync(token);
+await transaction.CommitAsync(token);
+```
+
+面板跨次执行时由调用方持有连接和事务，依次执行命令，在提交、回滚或关闭面板时释放资源。不要把会话中的 SQL 交给独立的 `dbHelper.ExecuteAsync` 执行。
+
 ### 在宿主中注册依赖注入
 
 使用 Microsoft.Extensions.DependencyInjection 的宿主可以自行注册 `IDbHelper`。下面的示例使用 ASP.NET Core 的 `builder`。
@@ -193,6 +224,10 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 
 - `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。
 - 上述两个方法及 `QueryAsync<T>`、`GetSplitPageDataAsync<T>` 支持取消令牌，保留原有签名。
+- 新增 `OpenSessionAsync`，可在同一连接上执行多条命令并管理事务。
+- 新增 `QueryArrayLimitedAsync`，按数据行数限制结果并返回 `WasTruncated`。
+- 连接测试支持取消，数据源配置新增 `ConnectTimeout`。
+- `QueryScalarAsync<T>`、`QueryFirstAsync<T>`、`QueryFirstOrDefaultAsync<T>` 和 `GetDataCountAsync` 新增命令超时与取消重载。
 
 [完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.DataAccess/CHANGELOG.md)
 

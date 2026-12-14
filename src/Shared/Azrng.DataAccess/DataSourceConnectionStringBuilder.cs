@@ -49,6 +49,11 @@ namespace Azrng.DataAccess
         {
             ArgumentNullException.ThrowIfNull(dataSourceConfig);
 
+            if (dataSourceConfig.ConnectTimeout is <= 0)
+                throw new ArgumentOutOfRangeException(nameof(dataSourceConfig.ConnectTimeout), "连接超时必须为正数。");
+            if (dataSourceConfig.ConnectTimeout.HasValue && databaseType is DatabaseType.Sqlite or DatabaseType.ClickHouse)
+                throw new NotSupportedException($"{databaseType} 不支持通过 ConnectTimeout 配置连接超时。");
+
             return databaseType switch
             {
                 DatabaseType.MySql => BuildMySql(dataSourceConfig),
@@ -101,6 +106,8 @@ namespace Azrng.DataAccess
                 MaximumPoolSize = (uint)Math.Max(dataSourceConfig.MinPoolSize, dataSourceConfig.MaxPoolSize),
                 CharacterSet = "utf8"
             };
+            if (dataSourceConfig.ConnectTimeout is int seconds)
+                builder.ConnectionTimeout = (uint)seconds;
 
             return builder.ConnectionString;
         }
@@ -118,16 +125,20 @@ namespace Azrng.DataAccess
                 MinPoolSize = Math.Max(0, dataSourceConfig.MinPoolSize),
                 MaxPoolSize = Math.Max(dataSourceConfig.MinPoolSize, dataSourceConfig.MaxPoolSize)
             };
+            if (dataSourceConfig.ConnectTimeout is int seconds)
+                builder.ConnectTimeout = seconds;
 
             return builder.ConnectionString;
         }
 
         private static string BuildOracle(DataSourceConfig dataSourceConfig)
         {
+            // Oracle 的连接池等待时间与网络建连超时不同，后者由连接描述符控制。
+            var timeoutClause = dataSourceConfig.ConnectTimeout is int seconds ? $"(CONNECT_TIMEOUT={seconds})" : "";
             var builder = new OracleConnectionStringBuilder
             {
                 DataSource =
-                    $"(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={dataSourceConfig.Host})(PORT={dataSourceConfig.Port}))(CONNECT_DATA=(SERVICE_NAME={dataSourceConfig.DbName})))",
+                    $"(DESCRIPTION={timeoutClause}(ADDRESS=(PROTOCOL=TCP)(HOST={dataSourceConfig.Host})(PORT={dataSourceConfig.Port}))(CONNECT_DATA=(SERVICE_NAME={dataSourceConfig.DbName})))",
                 UserID = dataSourceConfig.UserId.IsNotNullOrWhiteSpace() ? dataSourceConfig.UserId : dataSourceConfig.User,
                 Password = dataSourceConfig.Password
             };
@@ -151,6 +162,8 @@ namespace Azrng.DataAccess
                 ConnectionIdleLifetime = 5,
                 ConnectionPruningInterval = 5
             };
+            if (dataSourceConfig.ConnectTimeout is int seconds)
+                builder.Timeout = seconds;
 
             return builder.ConnectionString;
         }

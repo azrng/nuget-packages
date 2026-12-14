@@ -2,6 +2,9 @@
 
 namespace Azrng.DataAccess
 {
+    /// <summary>限行查询结果，Rows 包含可选表头，WasTruncated 表示存在未返回的数据行。</summary>
+    public sealed record ArrayQueryResult(object[][] Rows, bool WasTruncated);
+
     public interface IDbHelper
     {
         /// <summary>
@@ -14,6 +17,35 @@ namespace Azrng.DataAccess
         /// </summary>
         /// <returns></returns>
         Task<bool> ConnectionTestAsync();
+
+        /// <summary>测试连接，连接失败返回 false，调用方取消时抛出取消异常。</summary>
+        Task<bool> ConnectionTestAsync(CancellationToken cancellationToken)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>打开由调用方独占并释放的连接。同一事务内的命令须使用此连接和事务对象。</summary>
+        Task<DbConnection> OpenSessionAsync(CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>最多保留 maxFetchRows 条数据，表头不计入上限。超时单位为秒。</summary>
+        Task<ArrayQueryResult> QueryArrayLimitedAsync(string sql, int maxFetchRows, object? parameters = null,
+            bool header = true, int? commandTimeout = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>查询首行，无行时抛出异常。命令超时单位为秒，空值沿用默认设置。</summary>
+        Task<T?> QueryFirstAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>查询首行，无行时返回默认值。命令超时单位为秒，空值沿用默认设置。</summary>
+        Task<T?> QueryFirstOrDefaultAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>查询首行首列。命令超时单位为秒，空值沿用默认设置。</summary>
+        Task<T?> QueryScalarAsync<T>(string sql, object? parameter, int? commandTimeout, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
+
+        /// <summary>查询总行数。命令超时单位为秒，空值沿用默认设置。</summary>
+        Task<int> GetDataCountAsync(string sourceSql, object? param, int? commandTimeout, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前数据库实现不支持此操作。");
 
         /// <summary>
         /// 查询第一条数据

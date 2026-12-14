@@ -24,6 +24,9 @@ namespace Azrng.DataAccess
         /// </summary>
         public int Port { get; set; }
 
+        /// <summary>连接超时秒数，须大于零，空值使用驱动默认值。SQLite 和 ClickHouse 不支持此设置。</summary>
+        public int? ConnectTimeout { get; set; }
+
         /// <summary>
         /// 数据库用户名
         /// </summary>
