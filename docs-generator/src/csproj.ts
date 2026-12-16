@@ -26,6 +26,8 @@ export interface ProjectMetadata {
   targetFrameworks: string[];
   /** 源码仓库地址 */
   repositoryUrl?: string;
+  /** NuGet 在线探测结果：false=明确未发布；undefined=未探测/未知 */
+  published?: boolean;
 }
 
 const xmlParser = new XMLParser({
@@ -50,6 +52,22 @@ function splitSemicolons(value: unknown): string[] {
     }
   }
   return result;
+}
+
+/**
+ * TFM 自然排序：net6.0 < … < net9.0 < net10.0 < netstandard（置后）。
+ * 字符串序会把 net10.0 排在 net6.0 前面，按数字段比较修正。
+ */
+function compareTfm(a: string, b: string): number {
+  const rank = (tfm: string): number[] => {
+    const m = /^net(coreapp|standard|framework)?(\d+)(?:\.(\d+))?/i.exec(tfm);
+    if (!m) return [99, 0, 0];
+    const family = m[1] ? (m[1].toLowerCase() === 'standard' ? 50 : 10) : 0; // net(现代)=0 < netcoreapp=10 < netstandard=50
+    return [family, Number(m[2]), m[3] ? Number(m[3]) : 0];
+  };
+  const [fa, ma, pa] = rank(a);
+  const [fb, mb, pb] = rank(b);
+  return fa - fb || ma - mb || pa - pb || a.localeCompare(b);
 }
 
 /** 从 PropertyGroup 节点对象中提取字符串值（兼容字符串与 {#text} 两种形态） */
@@ -87,9 +105,9 @@ export function parseCsprojMetadata(content: string): ProjectMetadata {
 
     // TargetFrameworks（复数，分号分隔）优先；否则取单数 TargetFramework
     const targetFrameworks = splitSemicolons(pickString(merged, 'TargetFrameworks'));
-    const finalTargetFrameworks = targetFrameworks.length > 0
+    const finalTargetFrameworks = (targetFrameworks.length > 0
       ? targetFrameworks
-      : splitSemicolons(pickString(merged, 'TargetFramework'));
+      : splitSemicolons(pickString(merged, 'TargetFramework'))).sort(compareTfm);
 
     return {
       title: pickString(merged, 'Title'),

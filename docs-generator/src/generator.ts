@@ -52,6 +52,8 @@ interface SerializableData {
     targetFrameworks?: string[];
     repositoryUrl?: string;
     sourceDirectory?: string;
+    sourceBranch?: string;
+    published?: boolean;
     // 类库 README.md 渲染后的 HTML（可选，有值才输出）
     readme?: string;
     readmeMarkdown?: string;
@@ -105,6 +107,8 @@ export function serializeData(data: ParsedData): SerializableData {
     if (assembly.version) out.version = assembly.version;
     if (assembly.repositoryUrl) out.repositoryUrl = assembly.repositoryUrl;
     if (assembly.sourceDirectory) out.sourceDirectory = assembly.sourceDirectory;
+    if (assembly.sourceBranch) out.sourceBranch = assembly.sourceBranch;
+    if (assembly.published === false) out.published = false;
     if (assembly.targetFrameworks && assembly.targetFrameworks.length > 0) {
       out.targetFrameworks = assembly.targetFrameworks;
     }
@@ -116,24 +120,33 @@ export function serializeData(data: ParsedData): SerializableData {
   // 类库文件名（前端构造类型唯一 key 用 lib + type name）
   const libSet = new Set<string>();
   const nsCount = new Set<string>();
+  // 多目标框架同名 XML 在解析层复用同一类型对象，这里按「程序集名+类型名」去重计数，
+  // 避免 stats 成员数按 TFM 变体成倍虚高
+  const countedTypes = new Set<string>();
   let memberCount = 0;
   for (const a of assemblies) {
     libSet.add(a.fileName);
     for (const ns of a.namespaces) {
       nsCount.add(ns.name);
-      for (const t of ns.types) memberCount += t.members.length;
+      for (const t of ns.types) {
+        const typeKey = `${a.name}@${t.name}`;
+        if (countedTypes.has(typeKey)) continue;
+        countedTypes.add(typeKey);
+        memberCount += t.members.length;
+      }
     }
   }
 
   return {
     assemblies,
-    stats: {
-      assemblies: libSet.size,
-      namespaces: nsCount.size,
-      types: data.allTypes.length,
-      members: data.allMembers.length
-    }
+    stats: { assemblies: libSet.size, namespaces: nsCount.size, types: countedTypes.size, members: memberCount }
   };
+}
+
+/** 版本展示文案：有版本用版本；NuGet 探测明确查不到标未发布；其余为未提供 */
+function versionLabel(assembly: { version?: string; published?: boolean }): string {
+  if (assembly.version) return assembly.version;
+  return assembly.published === false ? '未发布（NuGet 未收录）' : '未提供';
 }
 
 /**
@@ -180,10 +193,10 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
       `# ${assembly.title || assembly.name}`,
       '',
       `- NuGet 包 / 程序集：\`${assembly.name}\``,
-      `- 版本：${assembly.version || '未提供'}`,
+      `- 版本：${versionLabel(assembly)}`,
       `- 目标框架：${assembly.targetFrameworks?.join(', ') || '未提供'}`,
       `- 命名空间：${Array.from(assembly.namespaces.values()).filter(ns => ns.types.size > 0).length}`,
-      ...(assembly.repositoryUrl && assembly.sourceDirectory ? [`- 源码：[项目目录](${assembly.repositoryUrl.replace(/\/$/, '')}/tree/main/${assembly.sourceDirectory})`] : []),
+      ...(assembly.repositoryUrl && assembly.sourceDirectory ? [`- 源码：[项目目录](${assembly.repositoryUrl.replace(/\/$/, '')}/tree/${assembly.sourceBranch || 'master'}/${assembly.sourceDirectory})`] : []),
       ''
     ];
     if (assembly.description) lines.push(assembly.description, '');
@@ -231,11 +244,24 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
   ];
   for (const assembly of assembliesByName.values()) {
     const file = `${assembly.name}.md`;
-    index.push(`| ${escapeCell(assembly.title || assembly.name)} (\`${escapeCell(assembly.name)}\`) | ${escapeCell(assembly.version || '未提供')} | ${escapeCell(assembly.targetFrameworks?.join(', ') || '未提供')} | [查看](${encodeURIComponent(file)}) |`);
+    index.push(`| ${escapeCell(assembly.title || assembly.name)} (\`${escapeCell(assembly.name)}\`) | ${escapeCell(versionLabel(assembly))} | ${escapeCell(assembly.targetFrameworks?.join(', ') || '未提供')} | [查看](${encodeURIComponent(file)}) |`);
     docs.set(`packages/${file}`, packages.find(item => item.file === file)?.content || '');
   }
-  docs.set('llms.txt', `# NuGet 类库文档\n\n${index.slice(0, 3).join('\n')}\n\n## 包索引\n\n${Array.from(assembliesByName.values()).map(assembly => `- [${assembly.title || assembly.name}](packages/${encodeURIComponent(`${assembly.name}.md`)})`).join('\n')}\n\n## 完整索引\n\n[包索引](packages/index.md)\n`);
+  // llms.txt 保持单一 H1：索引原文的 H1（# NuGet 类库索引）降为 H2
+  const llmsIndexBody = index.join('\n').replace(/^# /, '## ');
+  docs.set('llms.txt', `# NuGet 类库文档\n\n${llmsIndexBody}\n\n## 全部包链接\n\n${Array.from(assembliesByName.values()).map(assembly => `- [${assembly.title || assembly.name}](packages/${encodeURIComponent(`${assembly.name}.md`)})`).join('\n')}\n\n## 完整索引\n\n[包索引](packages/index.md)\n`);
   docs.set('packages/index.md', `${index.join('\n')}\n`);
+  // llms-full.txt：全量内容一次拉取，便于 agent 单请求读取所有包文档。
+  // 每个包页只把自身顶级标题降为 H2（不动正文与代码块内的 #），保持全文单一 H1
+  const fullDoc = [
+    '# NuGet 类库文档（全量）',
+    '',
+    '本文件由各分包 Markdown 文档拼接而成，供 AI / agent 一次性读取；单个包也可只读 packages/<程序集名>.md。',
+    '',
+    ...Array.from(assembliesByName.values()).map(assembly =>
+      (packages.find(item => item.file === `${assembly.name}.md`)?.content || '').replace(/^# /, '## ')),
+  ];
+  docs.set('llms-full.txt', fullDoc.join('\n\n---\n\n') + '\n');
   return docs;
 }
 
@@ -891,6 +917,7 @@ function renderLibrary(lib) {
 
   var descBits = [assembly.namespaces.length + ' 个命名空间'];
   if (assembly.version) descBits.push('v' + assembly.version);
+  else if (assembly.published === false) descBits.push('未发布（NuGet 未收录）');
   if (assembly.targetFrameworks && assembly.targetFrameworks.length > 0) {
     descBits.push(assembly.targetFrameworks.join(' / '));
   }
@@ -904,7 +931,7 @@ function renderLibrary(lib) {
   html += '<p class="page-description">' + escapeHtml(descBits.join(' · ')) + '</p>';
   if (assembly.repositoryUrl && assembly.sourceDirectory) {
     var repositoryUrl = assembly.repositoryUrl.endsWith('/') ? assembly.repositoryUrl.slice(0, -1) : assembly.repositoryUrl;
-    var sourceUrl = repositoryUrl + '/tree/main/' + assembly.sourceDirectory.split('/').map(encodeURIComponent).join('/');
+    var sourceUrl = repositoryUrl + '/tree/' + (assembly.sourceBranch || 'master') + '/' + assembly.sourceDirectory.split('/').map(encodeURIComponent).join('/');
     html += '<a class="lib-source-link" href="' + escapeHtml(sourceUrl) + '" target="_blank" rel="noopener noreferrer">查看源码目录 ↗</a>';
   }
 

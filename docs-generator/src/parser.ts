@@ -68,6 +68,8 @@ export interface Assembly {
   targetFrameworks?: string[];
   repositoryUrl?: string;
   sourceDirectory?: string;
+  sourceBranch?: string;
+  published?: boolean;
   // 类库 README.md 渲染后的 HTML（可选，由 index.ts 注入）
   readme?: string;
   // 类库 README.md 原始 Markdown（供静态文档使用）
@@ -134,7 +136,7 @@ export class XmlParser {
    */
   parseFile(content: string, fileName: string, metadata?: {
     title?: string; tags?: string[]; description?: string; version?: string; targetFrameworks?: string[];
-    repositoryUrl?: string; sourceDirectory?: string;
+    repositoryUrl?: string; sourceDirectory?: string; sourceBranch?: string; published?: boolean;
     readme?: string; readmeMarkdown?: string;
   }): void {
     try {
@@ -155,6 +157,8 @@ export class XmlParser {
           targetFrameworks: metadata?.targetFrameworks,
           repositoryUrl: metadata?.repositoryUrl,
           sourceDirectory: metadata?.sourceDirectory,
+          sourceBranch: metadata?.sourceBranch,
+          published: metadata?.published,
           readme: metadata?.readme,
           readmeMarkdown: metadata?.readmeMarkdown,
         });
@@ -478,6 +482,8 @@ export class XmlParser {
         targetFrameworks: assembly.targetFrameworks,
         repositoryUrl: assembly.repositoryUrl,
         sourceDirectory: assembly.sourceDirectory,
+        sourceBranch: assembly.sourceBranch,
+        published: assembly.published,
         readme: assembly.readme,
         readmeMarkdown: assembly.readmeMarkdown,
       };

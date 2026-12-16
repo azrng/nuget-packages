@@ -40,6 +40,7 @@ npm start
 - `index.html` - UI 壳 + 前端 SPA 逻辑（约 30KB，不含数据）
 - `data.json` - 全量文档数据（前端按需 fetch）
 - `llms.txt` - AI 查阅入口与文档导航
+- `llms-full.txt` - 全量包文档（单文件拼接，供 agent 一次拉取）
 - `packages/index.md` - 包索引（含版本、目标框架和包说明）
 - `packages/<程序集名>.md` - 按包整理的 Markdown 使用说明与 API
 
@@ -152,6 +153,11 @@ const CONFIG = {
 ```
 
 如需改为其他解决方案，修改 `solutionFile` 即可。生成器会解析该 slnx 包含的项目，只收集这些项目 `bin/` 下的 XML。
+
+两个附加配置：
+
+- `sourceBranch`：包页「查看源码目录」链接使用的仓库分支（默认 `master`，与仓库 README 中 CHANGELOG 链接约定一致）
+- `nugetLookup`：缺 `<Version>` 的包在线查 NuGet 官方源补发布版本 / 标「未发布」；`npm start -- --no-nuget` 可关闭（离线或 CI 无外网时），网络失败不阻塞生成
 
 ### Workflow 配置
 

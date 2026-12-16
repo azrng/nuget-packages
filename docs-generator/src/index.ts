@@ -22,7 +22,11 @@ const CONFIG = {
   solutionFile: path.join(projectRoot, 'PackPackages.slnx'),
   // 输出目录：docs/，包含 index.html（UI 壳）和 data.json（数据）
   outputDir: path.join(projectRoot, 'docs'),
-  stdoutMode: process.argv.includes('--stdout')
+  stdoutMode: process.argv.includes('--stdout'),
+  // 源码链接使用的仓库分支（默认分支为 master，与仓库 README 中 CHANGELOG 链接约定一致）
+  sourceBranch: 'master',
+  // 发布状态探测来源：NuGet 官方源；--no-nuget 关闭在线探测（离线/CI 无网时）
+  nugetLookup: !process.argv.includes('--no-nuget')
 };
 
 // ==================== 工具函数 ====================
@@ -187,6 +191,53 @@ function buildProjectReadmeMap(projectPaths: string[]): Map<string, string> {
   return map;
 }
 
+/** 查询结果：版本号 / 'notfound'（NuGet 确认无包）/ undefined（网络或解析失败，状态未知） */
+type NuGetProbe = string | 'notfound' | undefined;
+
+/**
+ * 从 NuGet 官方源查询包的最新发布版本（带超时，失败返回 undefined 不阻塞生成）
+ * 用于给 csproj 未写 <Version> 的包补发布版本
+ */
+async function queryNuGetLatestVersion(packageId: string): Promise<NuGetProbe> {
+  try {
+    const resp = await fetch(
+      `https://api.nuget.org/v3-flatcontainer/${packageId.toLowerCase()}/index.json`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (resp.status === 404) return 'notfound';
+    if (!resp.ok) return undefined;
+    const data = await resp.json() as { versions?: string[] };
+    const versions = data?.versions;
+    return Array.isArray(versions) && versions.length > 0 ? versions[versions.length - 1] : 'notfound';
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 对缺版本的包做在线发布状态探测：NuGet 查到版本的写入 version；
+ * 明确查不到（网络正常但 404）标记未发布；网络失败保持未知（不标注）。
+ * 不检查 IsPackable：当前工程不打包不代表 NuGet 上没有历史发布（如 Common.QRCode 实有 1.0.0）
+ */
+async function fillNuGetPublishStatus(metadataMap: Map<string, ProjectMetadata>): Promise<void> {
+  const pending: { id: string; meta: ProjectMetadata }[] = [];
+  for (const [name, meta] of metadataMap) {
+    if (!meta.version) pending.push({ id: name, meta });
+  }
+  if (pending.length === 0) return;
+
+  console.log(`🔎 NuGet 发布状态探测: ${pending.length} 个包缺版本 ...`);
+  await Promise.all(pending.map(async ({ id, meta }) => {
+    const probe = await queryNuGetLatestVersion(id);
+    if (typeof probe === 'string' && probe !== 'notfound') meta.version = probe;
+    else if (probe === 'notfound') meta.published = false;
+    // probe === undefined（网络失败）：保持未知，不标未发布
+  }));
+  const found = pending.filter(p => p.meta.version).length;
+  const missing = pending.filter(p => p.meta.published === false).length;
+  console.log(`   查到 ${found} 个已发布，${missing} 个 NuGet 未收录，${pending.length - found - missing} 个状态未知\n`);
+}
+
 /**
  * 格式化文件大小
  */
@@ -217,7 +268,7 @@ class Timer {
 
 // ==================== 主程序 ====================
 
-function main(): void {
+async function main(): Promise<void> {
   console.log('========================================');
   console.log('  API Documentation Generator v2.0');
   console.log('  高性能 TypeScript 版本');
@@ -254,6 +305,11 @@ function main(): void {
   const withMetaCount = [...metadataMap.values()].filter(m => m.title || m.tags.length > 0).length;
   console.log(`📊 csproj 元数据: ${withMetaCount}/${projects.length} 个项目含 Title 或 Tags`);
 
+  // 缺版本号的包：在线查 NuGet 发布状态（补版本或标未发布），失败静默降级
+  if (CONFIG.nugetLookup) {
+    await fillNuGetPublishStatus(metadataMap);
+  }
+
   // 读取每个项目的 README.md（严格绑定 slnx 同一份 projects），渲染成 HTML 注入对应 Assembly
   const readmeMap = buildProjectReadmeMap(projects);
   const readmeMarkdownMap = buildProjectReadmeMarkdownMap(projects);
@@ -281,7 +337,7 @@ function main(): void {
       ? path.relative(projectRoot, path.dirname(projectPath)).replace(/\\/g, '/')
       : undefined;
     parser.parseFile(content, fileName, meta
-      ? { ...meta, sourceDirectory, readme, readmeMarkdown }
+      ? { ...meta, sourceDirectory, sourceBranch: CONFIG.sourceBranch, readme, readmeMarkdown }
       : (readme ? { readme, readmeMarkdown } : undefined));
     console.log(`  ✓ ${fileName}`);
   }
@@ -338,9 +394,7 @@ function main(): void {
 }
 
 // 运行
-try {
-  main();
-} catch (error) {
+main().catch(error => {
   console.error('❌ 发生错误:', error);
   process.exit(1);
-}
+});

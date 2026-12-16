@@ -6,10 +6,7 @@
 
 
         <Authors>azrng</Authors>
-        <Description>services.AddQrCode();
-            然后注入：IQrCodeHelp
-            生成条形码和二维码
-        </Description>
+        <Description>生成条形码和二维码的工具包：调用 services.AddQrCode() 注册后注入 IQrCodeHelp 使用</Description>
         <IsPackable>false</IsPackable>
     </PropertyGroup>
 
