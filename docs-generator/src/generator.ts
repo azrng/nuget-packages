@@ -25,8 +25,19 @@ interface SerializableType {
   namespace: string;
   summary: string | null;
   remarks: string | null;
+  example: string | null;
   typeParams: { name: string; description: string }[];
-  members: any[];
+  members: {
+    type: string;
+    shortName: string;
+    name: string;
+    summary: string | null;
+    params: { name: string; type: string; description: string }[];
+    typeParams: { name: string; description: string }[];
+    returns: string | null;
+    remarks: string | null;
+    example: string | null;
+  }[];
 }
 
 interface SerializableData {
@@ -41,6 +52,7 @@ interface SerializableData {
     targetFrameworks?: string[];
     // 类库 README.md 渲染后的 HTML（可选，有值才输出）
     readme?: string;
+    readmeMarkdown?: string;
     namespaces: {
       name: string;
       types: SerializableType[];
@@ -68,6 +80,7 @@ export function serializeData(data: ParsedData): SerializableData {
             namespace: type.namespace,
             summary: type.summary,
             remarks: type.remarks,
+            example: type.example,
             typeParams: type.typeParams,
             members: type.members.map(m => ({
               type: m.type,
@@ -77,7 +90,8 @@ export function serializeData(data: ParsedData): SerializableData {
               params: m.params,
               typeParams: m.typeParams,
               returns: m.returns,
-              remarks: m.remarks
+              remarks: m.remarks,
+              example: m.example
             }))
           }))
         }))
@@ -91,6 +105,7 @@ export function serializeData(data: ParsedData): SerializableData {
       out.targetFrameworks = assembly.targetFrameworks;
     }
     if (assembly.readme) out.readme = assembly.readme;
+    if (assembly.readmeMarkdown) out.readmeMarkdown = assembly.readmeMarkdown;
     return out;
   });
 
@@ -124,6 +139,83 @@ export function generateDataJson(data: ParsedData): string {
   return JSON.stringify(serializeData(data));
 }
 
+/** 生成适合 AI 和静态抓取工具读取的索引及按包 Markdown 文档。 */
+export function generateAiDocs(data: ParsedData): Map<string, string> {
+  const docs = new Map<string, string>();
+  const escapeCell = (value: string): string => value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const assembliesByName = new Map<string, typeof data.assemblies[number]>();
+  for (const assembly of data.assemblies) {
+    const existing = assembliesByName.get(assembly.name);
+    if (!existing) {
+      assembliesByName.set(assembly.name, assembly);
+      continue;
+    }
+    for (const [namespaceName, namespace] of assembly.namespaces) {
+      const target = existing.namespaces.get(namespaceName);
+      if (!target) {
+        existing.namespaces.set(namespaceName, namespace);
+        continue;
+      }
+      for (const [typeName, type] of namespace.types) {
+        if (!target.types.has(typeName)) target.types.set(typeName, type);
+      }
+    }
+  }
+  const packages = Array.from(assembliesByName.values()).map(assembly => {
+    const lines = [
+      `# ${assembly.title || assembly.name}`,
+      '',
+      `- NuGet 包 / 程序集：\`${assembly.name}\``,
+      `- 版本：${assembly.version || '未提供'}`,
+      `- 目标框架：${assembly.targetFrameworks?.join(', ') || '未提供'}`,
+      `- 命名空间：${Array.from(assembly.namespaces.values()).filter(ns => ns.types.size > 0).length}`,
+      ''
+    ];
+    if (assembly.description) lines.push(assembly.description, '');
+    if (assembly.readmeMarkdown) lines.push('## 包使用说明', '', assembly.readmeMarkdown, '');
+    if (assembly.tags?.length) lines.push(`标签：${assembly.tags.join(', ')}`, '');
+    lines.push('## API', '');
+    for (const namespace of assembly.namespaces.values()) {
+      if (!namespace.types.size) continue;
+      lines.push(`### 命名空间：${namespace.name}`, '');
+      for (const type of namespace.types.values()) {
+        lines.push(`#### ${type.category} ${type.name}`, '');
+        if (type.summary) lines.push(type.summary, '');
+        if (type.remarks) lines.push(`备注：${type.remarks}`, '');
+        if (type.example) lines.push('```csharp', type.example, '```', '');
+        for (const member of type.members) {
+          const signature = member.name;
+          lines.push(`- **${member.type}** \`${signature}\`${member.summary ? ` — ${member.summary}` : ''}`);
+          if (member.params.length) {
+            lines.push('  - 参数：');
+            for (const param of member.params) lines.push(`    - \`${param.name}\` (${param.type})${param.description ? `：${param.description}` : ''}`);
+          }
+          if (member.returns) lines.push(`  - 返回：${member.returns}`);
+          if (member.remarks) lines.push(`  - 备注：${member.remarks}`);
+          if (member.example) lines.push('  - 示例：', '', '    ```csharp', ...member.example.split('\n').map(line => `    ${line}`), '    ```');
+        }
+        lines.push('');
+      }
+    }
+    return { name: assembly.title || assembly.name, file: `${assembly.name}.md`, content: lines.join('\n') };
+  });
+
+  const index = [
+    '# NuGet 类库索引', '',
+    '此索引及分包文档由仓库源码与 XML API 注释生成。包的具体用法以对应 README 和示例为准；未提供的字段不会推断。', '',
+    '| 包 / 程序集 | 版本 | 目标框架 | 文档 |',
+    '| --- | --- | --- | --- |'
+  ];
+  for (const assembly of assembliesByName.values()) {
+    const file = `${assembly.name}.md`;
+    index.push(`| ${escapeCell(assembly.title || assembly.name)} (\`${escapeCell(assembly.name)}\`) | ${escapeCell(assembly.version || '未提供')} | ${escapeCell(assembly.targetFrameworks?.join(', ') || '未提供')} | [查看](${encodeURIComponent(file)}) |`);
+    docs.set(`packages/${file}`, packages.find(item => item.file === file)?.content || '');
+  }
+  docs.set('llms.txt', `# NuGet 类库文档\n\n${index.slice(0, 3).join('\n')}\n\n## 包索引\n\n${Array.from(assembliesByName.values()).map(assembly => `- [${assembly.title || assembly.name}](packages/${encodeURIComponent(`${assembly.name}.md`)})`).join('\n')}\n\n## 完整索引\n\n[包索引](packages/index.md)\n`);
+  docs.set('packages/index.md', `${index.join('\n')}\n`);
+  return docs;
+}
+
 // ==================== HTML 壳生成 ====================
 
 /**
@@ -144,6 +236,8 @@ export function generateIndexHtml(): string {
 <nav class="top-nav">
 <div class="top-nav-logo" onclick="navTo('')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();navTo('')}" role="link" tabindex="0" title="回到主页">API Documentation</div>
 <div class="top-nav-actions">
+<a class="btn btn-secondary" href="./packages/index.md">AI 文档索引</a>
+<a class="btn btn-secondary" href="./llms.txt">llms.txt</a>
 <button class="btn btn-secondary" id="themeBtn" onclick="toggleTheme()" title="切换主题">&#127763;</button>
 </div>
 </nav>
@@ -314,13 +408,13 @@ function buildIndex() {
         // 类型加入搜索索引（类库详情页内搜类型用）
         searchIndex.push({
           lib: assembly.fileName, name: type.name, shortName: type.shortName,
-          kind: type.category, summary: type.summary || '', target: 'type'
+          kind: type.category, summary: [type.summary, type.remarks].filter(Boolean).join(' '), target: 'type'
         });
         // 成员加入搜索索引（类库详情页内搜成员用）
         type.members.forEach(function(m) {
           searchIndex.push({
             lib: assembly.fileName, name: type.name, shortName: m.shortName,
-            kind: m.type, summary: m.summary || '', target: 'member', memberName: m.name
+            kind: m.type, summary: [m.summary, m.remarks, m.returns, ...m.params.map(function(p) { return p.name + ' ' + p.type + ' ' + p.description; })].filter(Boolean).join(' '), target: 'member', memberName: m.name
           });
         });
       });
@@ -867,6 +961,7 @@ function renderTypeDetail(lib, typeName) {
 
   if (type.summary) html += '<p class="type-summary-lg">' + escapeHtml(type.summary) + '</p>';
   if (type.remarks) html += '<div class="type-remarks"><strong>备注</strong><p>' + escapeHtml(type.remarks) + '</p></div>';
+  if (type.example) html += '<div class="member-remarks"><strong>示例</strong><pre><code>' + escapeHtml(type.example) + '</code></pre></div>';
 
   if (type.typeParams && type.typeParams.length > 0) {
     html += '<div class="type-params"><strong>类型参数</strong><ul>';
@@ -952,6 +1047,7 @@ function renderMethod(m) {
   if (m.remarks) {
     html += '<div class="member-remarks"><strong>备注:</strong> ' + escapeHtml(m.remarks) + '</div>';
   }
+  if (m.example) html += '<div class="member-remarks"><strong>示例</strong><pre><code>' + escapeHtml(m.example) + '</code></pre></div>';
 
   html += '</div>';
   return html;
@@ -963,6 +1059,7 @@ function renderSimpleMember(m, t) {
     '</div>';
   if (m.summary) html += '<div class="member-desc">' + escapeHtml(m.summary) + '</div>';
   if (m.remarks) html += '<div class="member-remarks">' + escapeHtml(m.remarks) + '</div>';
+  if (m.example) html += '<div class="member-remarks"><strong>示例</strong><pre><code>' + escapeHtml(m.example) + '</code></pre></div>';
   html += '</div>';
   return html;
 }

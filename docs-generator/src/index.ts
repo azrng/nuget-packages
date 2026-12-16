@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { XmlParser } from './parser.js';
-import { generateIndexHtml, generateDataJson } from './generator.js';
+import { generateIndexHtml, generateDataJson, generateAiDocs } from './generator.js';
 import { parseCsprojMetadata, ProjectMetadata } from './csproj.js';
 import { renderMarkdown } from './markdown.js';
 
@@ -151,6 +151,21 @@ function buildProjectMetadataMap(projectPaths: string[]): Map<string, ProjectMet
  * 文件名大小写不敏感（兼容 README.md / readme.md / Readme.md）；缺失则该项目不入 map。
  * 读取/渲染失败时 console.warn 跳过，不影响其它项目。
  */
+function buildProjectReadmeMarkdownMap(projectPaths: string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const projectPath of projectPaths) {
+    const assemblyName = path.basename(projectPath, '.csproj');
+    try {
+      const projectDir = path.dirname(projectPath);
+      const readmeFile = fs.readdirSync(projectDir).find(file => /^readme\.md$/i.test(file));
+      if (readmeFile) map.set(assemblyName, fs.readFileSync(path.join(projectDir, readmeFile), 'utf-8'));
+    } catch (error) {
+      console.warn(`⚠️ 读取 Markdown README 失败: ${projectPath}`, error);
+    }
+  }
+  return map;
+}
+
 function buildProjectReadmeMap(projectPaths: string[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const projectPath of projectPaths) {
@@ -241,6 +256,7 @@ function main(): void {
 
   // 读取每个项目的 README.md（严格绑定 slnx 同一份 projects），渲染成 HTML 注入对应 Assembly
   const readmeMap = buildProjectReadmeMap(projects);
+  const readmeMarkdownMap = buildProjectReadmeMarkdownMap(projects);
   console.log(`📊 README: ${readmeMap.size}/${projects.length} 个项目含 README`);
 
   console.log(`📁 解决方案: ${path.basename(CONFIG.solutionFile)} (${projects.length} 个项目)`);
@@ -259,7 +275,8 @@ function main(): void {
     // 按「程序集名」查询：与 XML <assembly><name> 对齐，避免传递依赖副本抢占归属
     const meta = metadataMap.get(entry.assemblyName);
     const readme = readmeMap.get(entry.assemblyName);
-    parser.parseFile(content, fileName, meta ? { ...meta, readme } : (readme ? { readme } : undefined));
+    const readmeMarkdown = readmeMarkdownMap.get(entry.assemblyName);
+    parser.parseFile(content, fileName, meta ? { ...meta, readme, readmeMarkdown } : (readme ? { readme, readmeMarkdown } : undefined));
     console.log(`  ✓ ${fileName}`);
   }
 
@@ -274,8 +291,9 @@ function main(): void {
   const genTimer = new Timer();
   console.log('🔄 正在生成文档...');
 
-  const dataJson = generateDataJson(data);
-  const indexHtml = generateIndexHtml();
+    const dataJson = generateDataJson(data);
+    const indexHtml = generateIndexHtml();
+    const aiDocs = generateAiDocs(data);
   console.log(`✅ 生成完成 (${genTimer.elapsed().toFixed(0)}ms)\n`);
 
   // 输出结果
@@ -297,6 +315,11 @@ function main(): void {
     const dataJsonPath = path.join(CONFIG.outputDir, 'data.json');
     fs.writeFileSync(indexHtmlPath, indexHtml, 'utf-8');
     fs.writeFileSync(dataJsonPath, dataJson, 'utf-8');
+    for (const [relativePath, content] of aiDocs) {
+      const outputPath = path.join(CONFIG.outputDir, relativePath);
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.writeFileSync(outputPath, content, 'utf-8');
+    }
 
     console.log(`📄 输出目录: ${CONFIG.outputDir}`);
     console.log(`   index.html: ${formatSize(Buffer.byteLength(indexHtml, 'utf-8'))} (UI 壳 + 前端 SPA)`);

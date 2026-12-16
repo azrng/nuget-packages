@@ -38,7 +38,10 @@ npm start
 
 生成的文档将保存在 `docs/` 目录：
 - `index.html` - UI 壳 + 前端 SPA 逻辑（约 30KB，不含数据）
-- `data.json` - 全量文档数据（按规模 1-6MB，前端按需 fetch）
+- `data.json` - 全量文档数据（前端按需 fetch）
+- `llms.txt` - AI 查阅入口与文档导航
+- `packages/index.md` - 包索引（含版本、目标框架和包说明）
+- `packages/<程序集名>.md` - 按包整理的 Markdown 使用说明与 API
 
 ### 预览文档
 
@@ -46,7 +49,7 @@ npm start
 npm run preview
 ```
 
-然后在浏览器打开 `http://localhost:8080`。
+然后在浏览器打开 `http://localhost:8080`。若当前环境禁止绑定本机端口，可直接查看生成文件 `docs/packages/index.md` 与 `docs/packages/<程序集名>.md`。
 
 > ⚠️ **不要直接双击 `docs/index.html` 打开**：SPA 架构下页面需 `fetch('data.json')` 加载数据，`file://` 协议会被浏览器 CORS 策略拦截导致加载失败。必须通过 HTTP 服务器访问，`npm run preview` 已内置静态服务器（基于 serve）。
 

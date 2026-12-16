@@ -27,6 +27,7 @@ export interface Member {
   typeParams: TypeParamInfo[];
   returns: string | null;
   remarks: string | null;
+  example: string | null;
   namespace: string;
 }
 
@@ -50,6 +51,7 @@ export interface TypeInfo {
   namespace: string;
   summary: string | null;
   remarks: string | null;
+  example: string | null;
   typeParams: TypeParamInfo[];
   members: Member[];   // 成员直接挂在类型上
 }
@@ -66,6 +68,8 @@ export interface Assembly {
   targetFrameworks?: string[];
   // 类库 README.md 渲染后的 HTML（可选，由 index.ts 注入）
   readme?: string;
+  // 类库 README.md 原始 Markdown（供静态文档使用）
+  readmeMarkdown?: string;
 }
 
 export interface Namespace {
@@ -128,7 +132,7 @@ export class XmlParser {
    */
   parseFile(content: string, fileName: string, metadata?: {
     title?: string; tags?: string[]; description?: string; version?: string; targetFrameworks?: string[];
-    readme?: string;
+    readme?: string; readmeMarkdown?: string;
   }): void {
     try {
       const xmlDoc = this.xmlParser.parse(content);
@@ -147,6 +151,7 @@ export class XmlParser {
           version: metadata?.version,
           targetFrameworks: metadata?.targetFrameworks,
           readme: metadata?.readme,
+          readmeMarkdown: metadata?.readmeMarkdown,
         });
       }
       const assembly = this.assemblyMap.get(fileName)!;
@@ -218,6 +223,7 @@ export class XmlParser {
         namespace,
         summary: this.extractText(node.summary),
         remarks: this.extractText(node.remarks),
+        example: this.extractExample(node.example),
         typeParams: this.extractTypeParams(node.typeparam),
         members: []
       };
@@ -242,6 +248,7 @@ export class XmlParser {
         typeParams: type === 'M' ? this.extractTypeParams(node.typeparam) : [],
         returns: this.extractText(node.returns),
         remarks: this.extractText(node.remarks),
+        example: this.extractExample(node.example),
         namespace: raw.namespace
       };
       typeInfo.members.push(member);
@@ -367,6 +374,24 @@ export class XmlParser {
       result.push(current);
     }
     return result;
+  }
+
+  /**
+   * 提取 XML 示例，可保留多段示例内容
+   */
+  private extractExample(node: unknown): string | null {
+    if (!node) return null;
+    const nodes: unknown[] = Array.isArray(node) ? node : [node];
+    const examples = nodes.map(item => {
+      if (typeof item !== 'object' || item === null) return null;
+      const code = 'code' in item ? item.code : null;
+      if (typeof code === 'string') return code.trim() || null;
+      if (typeof code === 'object' && code !== null && '#text' in code && typeof code['#text'] === 'string') {
+        return code['#text'].trim() || null;
+      }
+      return this.extractText(item);
+    }).filter((value): value is string => !!value);
+    return examples.length ? examples.join('\n\n') : null;
   }
 
   /**
