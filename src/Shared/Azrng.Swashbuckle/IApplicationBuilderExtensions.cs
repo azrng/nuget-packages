@@ -11,9 +11,11 @@ public static class ApplicationBuilderExtensions
     /// </summary>
     /// <param name="app"></param>
     /// <param name="onlyDevelopmentEnabled">只有开发环境启用</param>
-    /// <param name="setupAction"></param>
-    /// <param name="action"></param>
+    /// <param name="setupAction">自定义 SwaggerOptions 配置委托</param>
+    /// <param name="action">自定义 SwaggerUIOptions 配置委托；传入后内置 UI 默认配置（文档端点、根路径、标题、展开方式）不再应用</param>
     /// <returns></returns>
+    /// <remarks>默认 UI 挂在根路径 /，文档端点为 /swagger/v1/swagger.json；
+    /// onlyDevelopmentEnabled 读取 ASPNETCORE_ENVIRONMENT 环境变量，值为 Development 时才启用</remarks>
     public static IApplicationBuilder UseDefaultSwagger(this IApplicationBuilder app, bool onlyDevelopmentEnabled = false,
                                                         Action<SwaggerOptions>? setupAction = null,
                                                         Action<SwaggerUIOptions>? action = null)
@@ -68,7 +70,7 @@ public static class ApplicationBuilderExtensions
     /// 设置url为可编辑
     /// </summary>
     /// <remarks>效果 可以让url支持复制</remarks>
-    /// <example>swaggerUIOptions.SetSpanEditable();</example>
+    /// <example>swaggerUIOptions.SetUrlEditable();</example>
     /// <param name="swaggerUiOptions"></param>
     public static void SetUrlEditable(this SwaggerUIOptions swaggerUiOptions)
     {

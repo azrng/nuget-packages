@@ -276,7 +276,13 @@ function main(): void {
     const meta = metadataMap.get(entry.assemblyName);
     const readme = readmeMap.get(entry.assemblyName);
     const readmeMarkdown = readmeMarkdownMap.get(entry.assemblyName);
-    parser.parseFile(content, fileName, meta ? { ...meta, readme, readmeMarkdown } : (readme ? { readme, readmeMarkdown } : undefined));
+    const projectPath = projects.find(project => path.basename(project, '.csproj') === entry.assemblyName);
+    const sourceDirectory = projectPath
+      ? path.relative(projectRoot, path.dirname(projectPath)).replace(/\\/g, '/')
+      : undefined;
+    parser.parseFile(content, fileName, meta
+      ? { ...meta, sourceDirectory, readme, readmeMarkdown }
+      : (readme ? { readme, readmeMarkdown } : undefined));
     console.log(`  ✓ ${fileName}`);
   }
 

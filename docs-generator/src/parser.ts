@@ -66,6 +66,8 @@ export interface Assembly {
   description?: string;
   version?: string;
   targetFrameworks?: string[];
+  repositoryUrl?: string;
+  sourceDirectory?: string;
   // 类库 README.md 渲染后的 HTML（可选，由 index.ts 注入）
   readme?: string;
   // 类库 README.md 原始 Markdown（供静态文档使用）
@@ -132,6 +134,7 @@ export class XmlParser {
    */
   parseFile(content: string, fileName: string, metadata?: {
     title?: string; tags?: string[]; description?: string; version?: string; targetFrameworks?: string[];
+    repositoryUrl?: string; sourceDirectory?: string;
     readme?: string; readmeMarkdown?: string;
   }): void {
     try {
@@ -150,6 +153,8 @@ export class XmlParser {
           description: metadata?.description,
           version: metadata?.version,
           targetFrameworks: metadata?.targetFrameworks,
+          repositoryUrl: metadata?.repositoryUrl,
+          sourceDirectory: metadata?.sourceDirectory,
           readme: metadata?.readme,
           readmeMarkdown: metadata?.readmeMarkdown,
         });
@@ -233,10 +238,25 @@ export class XmlParser {
     // 2. 再把成员归属到类型（此时所有类型已就绪，无论 XML 中成员是否排在类型前）
     for (const raw of this.rawMembers) {
       const { assembly, typeName, name, node, type } = raw;
-      const typeInfo = assembly.namespaces.get(raw.namespace)?.types.get(typeName);
+      let typeInfo = assembly.namespaces.get(raw.namespace)?.types.get(typeName);
 
-      // 仅当所属类型存在时才记录成员（避免孤立的成员节点污染数据）
-      if (!typeInfo) continue;
+      // XML 注释可以只记录成员而不记录所属类型；保留成员并建立无类型级说明的占位类型。
+      if (!typeInfo) {
+        typeInfo = {
+          type: 'T',
+          name: typeName,
+          fullName: `T:${typeName}`,
+          shortName: typeName.split('.').pop() || typeName,
+          category: getCategory(typeName),
+          namespace: raw.namespace,
+          summary: null,
+          remarks: null,
+          example: null,
+          typeParams: [],
+          members: []
+        };
+        assembly.namespaces.get(raw.namespace)!.types.set(typeName, typeInfo);
+      }
 
       const member: Member = {
         type,
@@ -251,6 +271,10 @@ export class XmlParser {
         example: this.extractExample(node.example),
         namespace: raw.namespace
       };
+
+      // 多目标框架会产出多个同名 XML（net6.0/…/net10.0 的 Azrng.X.xml 同名），
+      // 它们复用同一 Assembly 对象；同一成员只登记一次，避免成员数按 TFM 成倍膨胀
+      if (typeInfo.members.some(existing => existing.fullName === member.fullName)) continue;
       typeInfo.members.push(member);
     }
   }
@@ -452,7 +476,10 @@ export class XmlParser {
         description: assembly.description,
         version: assembly.version,
         targetFrameworks: assembly.targetFrameworks,
+        repositoryUrl: assembly.repositoryUrl,
+        sourceDirectory: assembly.sourceDirectory,
         readme: assembly.readme,
+        readmeMarkdown: assembly.readmeMarkdown,
       };
 
       assembly.namespaces.forEach((ns, nsName) => {

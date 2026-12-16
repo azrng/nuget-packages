@@ -50,6 +50,8 @@ interface SerializableData {
     description?: string;
     version?: string;
     targetFrameworks?: string[];
+    repositoryUrl?: string;
+    sourceDirectory?: string;
     // 类库 README.md 渲染后的 HTML（可选，有值才输出）
     readme?: string;
     readmeMarkdown?: string;
@@ -101,6 +103,8 @@ export function serializeData(data: ParsedData): SerializableData {
     if (assembly.tags && assembly.tags.length > 0) out.tags = assembly.tags;
     if (assembly.description) out.description = assembly.description;
     if (assembly.version) out.version = assembly.version;
+    if (assembly.repositoryUrl) out.repositoryUrl = assembly.repositoryUrl;
+    if (assembly.sourceDirectory) out.sourceDirectory = assembly.sourceDirectory;
     if (assembly.targetFrameworks && assembly.targetFrameworks.length > 0) {
       out.targetFrameworks = assembly.targetFrameworks;
     }
@@ -157,7 +161,17 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
         continue;
       }
       for (const [typeName, type] of namespace.types) {
-        if (!target.types.has(typeName)) target.types.set(typeName, type);
+        const existingType = target.types.get(typeName);
+        // 不同 TFM 的程序集对象可能共享同一 Namespace/TypeInfo 实例（parser 按 XML 文件名复用），
+        // 集合已是同一引用时跳过，否则成员会被并入两次
+        if (existingType) {
+          if (existingType === type) continue;
+          for (const member of type.members) {
+            if (!existingType.members.some(m => m.fullName === member.fullName)) existingType.members.push(member);
+          }
+          continue;
+        }
+        target.types.set(typeName, type);
       }
     }
   }
@@ -169,12 +183,21 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
       `- 版本：${assembly.version || '未提供'}`,
       `- 目标框架：${assembly.targetFrameworks?.join(', ') || '未提供'}`,
       `- 命名空间：${Array.from(assembly.namespaces.values()).filter(ns => ns.types.size > 0).length}`,
+      ...(assembly.repositoryUrl && assembly.sourceDirectory ? [`- 源码：[项目目录](${assembly.repositoryUrl.replace(/\/$/, '')}/tree/main/${assembly.sourceDirectory})`] : []),
       ''
     ];
     if (assembly.description) lines.push(assembly.description, '');
-    if (assembly.readmeMarkdown) lines.push('## 包使用说明', '', assembly.readmeMarkdown, '');
+    // README 整体降一级并入包页大纲：其顶级标题成为「包使用说明」下的章节，避免多个 H1
+    if (assembly.readmeMarkdown) lines.push('## 包使用说明', '', assembly.readmeMarkdown.replace(/^## /gm, '### ').replace(/^# /gm, '## '), '');
     if (assembly.tags?.length) lines.push(`标签：${assembly.tags.join(', ')}`, '');
     lines.push('## API', '');
+    const documentedTypes = Array.from(assembly.namespaces.values()).reduce((count, namespace) => count + namespace.types.size, 0);
+    const documentedMembers = Array.from(assembly.namespaces.values()).reduce((count, namespace) => count + Array.from(namespace.types.values()).reduce((members, type) => members + type.members.length, 0), 0);
+    if (documentedTypes === 0) {
+      lines.push('> 未提取到 API 注释。这不代表程序集没有公开 API；请查看包 README、源码或已发布程序集。', '');
+    } else {
+      lines.push(`文档覆盖：${documentedTypes} 个类型，${documentedMembers} 个成员。类型级说明缺失时，仍会保留成员签名。`, '');
+    }
     for (const namespace of assembly.namespaces.values()) {
       if (!namespace.types.size) continue;
       lines.push(`### 命名空间：${namespace.name}`, '');
@@ -879,6 +902,11 @@ function renderLibrary(lib) {
     html += '<p class="page-description">' + escapeHtml(assembly.description) + '</p>';
   }
   html += '<p class="page-description">' + escapeHtml(descBits.join(' · ')) + '</p>';
+  if (assembly.repositoryUrl && assembly.sourceDirectory) {
+    var repositoryUrl = assembly.repositoryUrl.endsWith('/') ? assembly.repositoryUrl.slice(0, -1) : assembly.repositoryUrl;
+    var sourceUrl = repositoryUrl + '/tree/main/' + assembly.sourceDirectory.split('/').map(encodeURIComponent).join('/');
+    html += '<a class="lib-source-link" href="' + escapeHtml(sourceUrl) + '" target="_blank" rel="noopener noreferrer">查看源码目录 ↗</a>';
+  }
 
   if (assembly.tags && assembly.tags.length > 0) {
     html += '<div class="lib-header-tags">';
@@ -894,6 +922,16 @@ function renderLibrary(lib) {
   if (assembly.readme) {
     html += '<section class="lib-readme"><div class="lib-readme-title">&#128214; README</div><div class="lib-readme-body">' + assembly.readme + '</div></section>';
   }
+
+  var apiTypeCount = assembly.namespaces.reduce(function(total, ns) { return total + ns.types.length; }, 0);
+  var apiMemberCount = assembly.namespaces.reduce(function(total, ns) {
+    return total + ns.types.reduce(function(memberTotal, type) { return memberTotal + type.members.length; }, 0);
+  }, 0);
+  html += '<section class="lib-api-status"><div class="lib-api-status-kicker">API REFERENCE</div>' +
+    '<div class="lib-api-status-title">' + (apiTypeCount ? '公开 API 文档' : '尚无 API 注释数据') + '</div>' +
+    '<p>' + (apiTypeCount
+      ? '已提取 ' + apiTypeCount + ' 个类型、' + apiMemberCount + ' 个成员。缺少类型级说明的成员仍会列出。'
+      : '这不代表程序集没有公开 API。请先查看上方 README，或从源码仓库核对公开签名。') + '</p></section>';
 
   assembly.namespaces.forEach(function(ns) {
     html += renderNamespaceSection(ns, lib);
@@ -1418,6 +1456,12 @@ body{font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica Ne
 .lib-count:hover{color:var(--link-color)}
 .lib-grid-empty{grid-column:1/-1;padding:24px;text-align:center;color:var(--text-tertiary);font-size:13px}
 .lib-header-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.lib-api-status{position:relative;overflow:hidden;background:linear-gradient(120deg,var(--bg-secondary),var(--bg-tertiary));border:1px solid var(--border-color);border-left:3px solid var(--accent);border-radius:8px;padding:18px 22px;margin:0 0 28px}
+.lib-api-status-kicker{font-size:10px;letter-spacing:.16em;font-weight:700;color:var(--accent);margin-bottom:7px}
+.lib-api-status-title{font-size:17px;font-weight:650;color:var(--text-primary);margin-bottom:5px}
+.lib-api-status p{font-size:13px;line-height:1.6;color:var(--text-secondary);margin:0}
+.lib-source-link{display:inline-flex;align-items:center;margin-top:10px;color:var(--link-color);font-size:13px;text-decoration:none}
+.lib-source-link:hover{text-decoration:underline}
 .lib-readme{background:var(--bg-secondary);border:1px solid var(--border-color);border-radius:8px;padding:20px 24px;margin-bottom:32px}
 .lib-readme-title{font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border-color)}
 .lib-readme-body{font-size:14px;line-height:1.7;color:var(--text-secondary);word-wrap:break-word;overflow-x:auto}

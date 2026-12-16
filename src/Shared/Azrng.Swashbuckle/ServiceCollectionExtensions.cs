@@ -10,6 +10,16 @@ namespace Azrng.Swashbuckle
 {
     public static class ServiceCollectionExtensions
     {
+        /// <summary>
+        /// 添加默认swagger配置（按标题创建 v1 文档）
+        /// </summary>
+        /// <param name="services"></param>
+        /// <param name="action">自定义 SwaggerGenOptions 配置委托</param>
+        /// <param name="title">API 标题，为空时使用 SwaggerAPI</param>
+        /// <param name="showJwtToken">是否显示jwtToken</param>
+        /// <returns></returns>
+        /// <remarks>内部转调 <see cref="AddDefaultSwaggerGen(IServiceCollection,OpenApiInfo,Action{SwaggerGenOptions},bool)"/>；
+        /// 想显示控制器等注释到swagger，要生成项目文档</remarks>
         public static IServiceCollection AddDefaultSwaggerGen(this IServiceCollection services,
                                                               Action<SwaggerGenOptions>? action = null, string? title = null,
                                                               bool showJwtToken = false)
@@ -22,8 +32,8 @@ namespace Azrng.Swashbuckle
         /// 添加默认swagger配置
         /// </summary>
         /// <param name="services"></param>
-        /// <param name="apiInfo"></param>
-        /// <param name="action"></param>
+        /// <param name="apiInfo">文档标题、版本等 OpenAPI 信息</param>
+        /// <param name="action">自定义 SwaggerGenOptions 配置委托，在默认配置之后执行</param>
         /// <param name="showJwtToken">是否显示jwtToken</param>
         /// <returns></returns>
         /// <remarks>如果想显示控制器等注释到swagger，要生成项目文档</remarks>

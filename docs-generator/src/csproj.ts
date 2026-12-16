@@ -24,6 +24,8 @@ export interface ProjectMetadata {
   version?: string;
   /** 目标框架数组，如 ['net6.0', 'net8.0'] */
   targetFrameworks: string[];
+  /** 源码仓库地址 */
+  repositoryUrl?: string;
 }
 
 const xmlParser = new XMLParser({
@@ -95,6 +97,7 @@ export function parseCsprojMetadata(content: string): ProjectMetadata {
       description: pickString(merged, 'Description'),
       version: pickString(merged, 'Version'),
       targetFrameworks: finalTargetFrameworks,
+      repositoryUrl: pickString(merged, 'RepositoryUrl'),
     };
   } catch {
     return empty;
