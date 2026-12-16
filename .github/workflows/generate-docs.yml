@@ -8,6 +8,8 @@ on:
     paths:
       - 'src/**'
       - 'docs-generator/**'
+      # 文档范围严格绑定 PackPackages.slnx，增删项目须重新生成文档
+      - 'PackPackages.slnx'
       - '.github/workflows/generate-docs.yml'
   pull_request:
     branches:
@@ -16,6 +18,7 @@ on:
     paths:
       - 'src/**'
       - 'docs-generator/**'
+      - 'PackPackages.slnx'
   workflow_dispatch:
 
 permissions:
@@ -38,9 +41,11 @@ jobs:
           submodules: recursive
 
       - name: 🛠️ Setup .NET
+        # 解决方案含 net10.0 目标框架，必须用 .NET 10 SDK；
+        # 旧目标框架（net6.0~net9.0）由 SDK 自动还原对应 targeting pack，无需额外安装
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.x'
 
       - name: 📦 Restore dependencies
         run: dotnet restore PackPackages.slnx
@@ -77,8 +82,20 @@ jobs:
         run: npm run build
 
       - name: 📚 Generate API documentation
+        # 生成 index.html + data.json（SPA）与 AI 可读产物：
+        # llms.txt、llms-full.txt（紧凑版）、llms-full-N.txt（超约 200KB 自动分卷）、packages/*.md
+        # 保留默认在线 NuGet 发布状态探测：CI 有网，可补全 csproj 未写 <Version> 的包版本
         working-directory: ./docs-generator
         run: npm start
+
+      - name: 📊 Summarize documentation outputs
+        run: |
+          echo "### 文档产物" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          du -h docs/index.html docs/data.json docs/llms.txt docs/llms-full.txt 2>/dev/null
+          ls docs/llms-full-*.txt 2>/dev/null | wc -l | xargs echo "AI 全量文档分卷数:"
+          ls docs/packages/*.md | wc -l | xargs echo "包页数量:"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 📤 Upload documentation artifacts
         uses: actions/upload-pages-artifact@v3

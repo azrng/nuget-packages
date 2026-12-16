@@ -60,6 +60,10 @@ src/
 │    - 扫描 src/bin/**/*.xml              │
 │    - 解析 XML 内容                       │
 │    - 生成 index.html (UI 壳) + data.json │
+│    - 生成 AI 可读产物：llms.txt、        │
+│      llms-full.txt、llms-full-N.txt、    │
+│      packages/*.md                       │
+│    - 清理上次生成残留的陈旧包页与分卷     │
 │    - 输出到 docs/ 目录                   │
 └──────────────┬──────────────────────────┘
                │
@@ -67,6 +71,7 @@ src/
 ┌─────────────────────────────────────────┐
 │ 5. 部署到 GitHub Pages                   │
 │    Upload docs/ directory               │
+│    （AI 产物同目录，随站点一并发布）      │
 └─────────────────────────────────────────┘
 ```
 
@@ -90,18 +95,29 @@ src/
 
 ```typescript
 const CONFIG = {
-  // 从 src 目录查找 XML 文件
-  sourceDir: path.join(process.cwd(), 'src'),
-
-  // 输出到 docs/index.html
-  outputFile: path.join(process.cwd(), 'docs', 'index.html')
+  // 文档范围严格绑定此解决方案包含的项目
+  solutionFile: path.join(projectRoot, 'PackPackages.slnx'),
+  // 输出目录：docs/（index.html + data.json + llms*.txt + packages/*.md）
+  outputDir: path.join(projectRoot, 'docs'),
+  // 源码链接使用的仓库分支（默认分支 master）
+  sourceBranch: 'master',
+  // NuGet 在线发布状态探测；离线或 CI 无网时传 --no-nuget 关闭
+  nugetLookup: !process.argv.includes('--no-nuget')
 };
 ```
+
+> `.slnx` 中被 XML 注释掉的项目不会进入文档范围（与 CI 干净构建保持一致）；
+> 从解决方案移除包后，其 `docs/packages/<包>.md` 会在下次生成时自动清理。
+
+### CI .NET 版本
+`PackPackages.slnx` 含 `net10.0` 目标框架，`generate-docs.yml` 的 `setup-dotnet` 必须为 `10.x`；
+低版本 SDK 构建 net10.0 项目会直接失败。
 
 ### Workflow 路径过滤
 只在以下路径变更时触发：
 - `src/**` - .NET 源代码
 - `docs-generator/**` - 文档生成器代码
+- `PackPackages.slnx` - 增删项目会改变文档范围
 - `.github/workflows/generate-docs.yml` - Workflow 配置
 
 ## 本地测试
@@ -196,10 +212,10 @@ start docs/index.html
 ✅ 生成完成 (41ms)
 
 📄 输出目录: .../docs
-   index.html: 30.3 KB (UI 壳 + 前端 SPA)
-   data.json:  5.6 MB (全量文档数据)
+   index.html: 66.9 KB (UI 壳 + 前端 SPA)
+   data.json:  4.5 MB (全量文档数据)
+   AI 文档:    63 个文件（llms.txt / llms-full[-N].txt / packages/*.md）
 ✨ 已创建 .nojekyll 文件（跳过 Jekyll 处理）
-
-⏱️  总耗时: 2352ms
+⏱️  总耗时: 2195ms
 ========================================
 ```

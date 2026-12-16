@@ -37,7 +37,9 @@ const CONFIG = {
  * 路径可能混用 \ 和 /，统一归一化为相对仓库根的绝对路径
  */
 function getProjectsFromSlnx(slnxPath: string): string[] {
-  const content = fs.readFileSync(slnxPath, 'utf-8');
+  // 先剔除 XML 注释：被注释掉的项目（如暂不打包的 Common.QRCode）不得进入文档范围，
+  // 否则本地 bin 残留会让其混入文档，而 CI 干净构建无此项目，两边范围不一致
+  const content = fs.readFileSync(slnxPath, 'utf-8').replace(/<!--[\s\S]*?-->/g, '');
   const projects: string[] = [];
   // 匹配 <Project Path="..." />，Path 值带引号
   const regex = /<Project\s+Path="([^"]+)"/g;
@@ -52,6 +54,26 @@ function getProjectsFromSlnx(slnxPath: string): string[] {
   return projects;
 }
 
+/**
+ * 列出输出目录中已存在、但本次生成不再产出的 AI 文档相对路径（陈旧文件）
+ */
+function findStaleAiDocs(outputDir: string, produced: Set<string>): string[] {
+  const stale: string[] = [];
+  const packagesDir = path.join(outputDir, 'packages');
+  if (fs.existsSync(packagesDir)) {
+    for (const entry of fs.readdirSync(packagesDir)) {
+      if (entry.endsWith('.md') && !produced.has(path.join('packages', entry).split(path.sep).join('/'))) {
+        stale.push(`packages/${entry}`);
+      }
+    }
+  }
+  for (const entry of fs.readdirSync(outputDir)) {
+    if (!/^llms-full-\d+\.txt$/.test(entry)) continue;
+    const producedHere = Array.from(produced).some(rel => rel.split('/').pop() === entry);
+    if (!producedHere) stale.push(entry);
+  }
+  return stale;
+}
 /**
  * 收集指定项目列表「源头」生成的 XML 文档文件
  * 对每个项目的 bin/ 子目录递归查找 .xml 文件，并按程序集名去重：
@@ -383,9 +405,19 @@ async function main(): Promise<void> {
       fs.writeFileSync(outputPath, content, 'utf-8');
     }
 
+    // 清理陈旧产物：包从解决方案移除或分卷数量减少后，旧页面不得继续被发布
+    const stale = findStaleAiDocs(CONFIG.outputDir, new Set(aiDocs.keys()));
+    for (const relativePath of stale) {
+      fs.rmSync(path.join(CONFIG.outputDir, relativePath));
+    }
+    if (stale.length > 0) {
+      console.log(`🧹 清理陈旧文档 ${stale.length} 个: ${stale.join(', ')}`);
+    }
+
     console.log(`📄 输出目录: ${CONFIG.outputDir}`);
     console.log(`   index.html: ${formatSize(Buffer.byteLength(indexHtml, 'utf-8'))} (UI 壳 + 前端 SPA)`);
     console.log(`   data.json:  ${formatSize(Buffer.byteLength(dataJson, 'utf-8'))} (全量文档数据)`);
+    console.log(`   AI 文档:    ${aiDocs.size} 个文件（llms.txt / llms-full[-N].txt / packages/*.md）`);
     console.log(`✨ 已创建 .nojekyll 文件（跳过 Jekyll 处理）`);
   }
 
