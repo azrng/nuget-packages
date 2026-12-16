@@ -279,21 +279,21 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
   parts.forEach((part, partIndex) => {
     if (!multiVolume) return;
     const header = [
-      `# NuGet 类库文档（全量 · 第 ${partIndex + 1}/${parts.length} 卷）`,
-      '',
+      `NuGet 类库文档（全量 · 第 ${partIndex + 1}/${parts.length} 卷）`,
       `本卷包含 ${part.length} 个包：${part.map(page => page.name).join('、')}。`,
       '紧凑渲染（README + API 签名清单），不含参数明细与示例；参数级细节请读 packages/<程序集名>.md。',
+      '本卷内每个包以一级标题（# 包名）分节，包内章节从 ## 起，可按 ^# 程序化切分。',
     ].join('\n');
-    // 每个包页只把自身顶级标题降为 H2（不动正文与代码块内的 #），保持全文单一 H1
-    docs.set(`llms-full-${partIndex + 1}.txt`, `${header}\n\n${part.map(page => page.content.replace(/^# /, '## ')).join('\n\n')}\n`);
+    docs.set(`llms-full-${partIndex + 1}.txt`, `${header}\n\n${part.map(page => page.content).join('\n\n---\n\n')}\n`);
   });
+  const fullHeader = [
+    'NuGet 类库文档（全量，紧凑版 README + API 签名清单，不含参数明细与示例）。',
+    '每个包以一级标题（# 包名）分节，包内章节从 ## 起，可按 ^# 程序化切分；',
+    '参数级细节请读 packages/<程序集名>.md，超出模型上下文时优先读对应分卷（llms-full-N.txt）。',
+  ].join('\n');
   const fullText = [
-    '# NuGet 类库文档（全量）',
-    '',
-    '本文件由各分包紧凑文档（README + API 签名清单）拼接而成，不含参数明细与示例；',
-    '参数级细节请读 packages/<程序集名>.md。超出模型上下文时优先读对应分卷（llms-full-N.txt）。',
-    '',
-    ...compactPages.map(page => page.content.replace(/^# /, '## ')),
+    fullHeader,
+    ...compactPages.map(page => page.content),
   ].join('\n\n---\n\n') + '\n';
   docs.set('llms-full.txt', fullText);
   const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`;
