@@ -2,7 +2,7 @@
 
 > 基于 CSRedisCore 的高性能 Redis 缓存服务，支持依赖注入的现代化缓存解决方案
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](../../../LICENSE)
 [![NuGet](https://img.shields.io/badge/NuGet-1.0.2-green.svg)](https://www.nuget.org/packages/Common.Cache.CSRedis)
 
 ## 📖 项目简介
@@ -135,7 +135,7 @@ host:port,password=your_password,defaultDatabase=0,prefix=your_prefix
 
 ## 📄 许可证
 
-[MIT License](LICENSE)
+[MIT License](../../../LICENSE)
 
 ## 🔗 相关链接
 

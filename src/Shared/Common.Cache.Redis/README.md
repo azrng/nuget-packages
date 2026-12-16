@@ -59,7 +59,7 @@ services.AddRedisCacheService(options =>
 
 ### 在服务中使用
 
-注入 [ICacheProvider]() 或 [IRedisProvider]() 接口并在代码中使用：
+注入 [ICacheProvider](../Azrng.Cache.Core/ICacheProvider.cs) 或 [IRedisProvider](IRedisProvider.cs) 接口并在代码中使用：
 
 ```csharp
 public class MyService
@@ -379,7 +379,7 @@ public class MyService
 
 ### 配置选项
 
-[RedisCacheOptions]() 类提供了以下配置选项：
+[RedisCacheOptions](RedisCacheOptions.cs) 类提供了以下配置选项：
 
 - `ConnectionString`: Redis 连接字符串
 - `KeyPrefix`: Key 前缀

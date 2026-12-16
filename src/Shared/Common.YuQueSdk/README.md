@@ -2,7 +2,7 @@
 
 > 专为 .NET 设计的语雀 SDK，提供完整的 API 封装和依赖注入支持
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](../../../LICENSE)
 [![NuGet](https://img.shields.io/badge/NuGet-0.0.1-beta2-green.svg)](https://www.nuget.org/packages/Common.YuQueSdk)
 
 ## 📖 项目简介
@@ -253,7 +253,7 @@ public class YuqueResult<T>
 
 ## 📄 许可证
 
-[MIT License](LICENSE)
+[MIT License](../../../LICENSE)
 
 ## 🔗 相关链接
 

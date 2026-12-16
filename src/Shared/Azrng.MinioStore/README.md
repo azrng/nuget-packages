@@ -51,7 +51,7 @@ services.AddMinioStore(options =>
 
 ### 在服务中使用
 
-注入 [IStore]() 接口并在代码中使用：
+注入 [IStore](IStore.cs) 接口并在代码中使用：
 
 ```csharp
 public class FileService
@@ -105,7 +105,7 @@ public class FileService
 
 ### S3StoreConfig
 
-[S3StoreConfig]() 类提供了以下配置选项：
+[S3StoreConfig](S3StoreConfig.cs) 类提供了以下配置选项：
 
 - `Url`: MinIO 服务地址
 - `AccessKey`: 访问密钥
@@ -113,7 +113,7 @@ public class FileService
 
 ### GlobalConfig
 
-[GlobalConfig]() 类提供了以下配置选项：
+[GlobalConfig](GlobalConfig.cs) 类提供了以下配置选项：
 
 - `UseHttps`: 是否使用 HTTPS 连接
 

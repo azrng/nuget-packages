@@ -2,7 +2,7 @@
 
 > 企业微信机器人消息推送 SDK，支持多种消息类型和依赖注入
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](../../../LICENSE)
 [![NuGet](https://img.shields.io/badge/NuGet-1.0.0-green.svg)](https://www.nuget.org/packages/Azrng.Notification.QYWeiXinRobot)
 
 ## 📖 项目简介

@@ -2,7 +2,7 @@
 
 > .NET 应用程序的通用工具类库，提供丰富的辅助方法和扩展功能
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](../../../LICENSE)
 [![NuGet](https://img.shields.io/badge/NuGet-1.4.2-green.svg)](https://www.nuget.org/packages/AzrngCommon)
 
 ## 📖 项目简介
@@ -176,7 +176,7 @@ Microsoft.AspNetCore.Http.Extensions
 
 ## 📄 许可证
 
-[MIT License](LICENSE)
+[MIT License](../../../LICENSE)
 
 ## 🔗 相关链接
 

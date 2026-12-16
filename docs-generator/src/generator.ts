@@ -297,8 +297,12 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
   ].join('\n\n---\n\n') + '\n';
   docs.set('llms-full.txt', fullText);
   const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`;
-  // llms.txt 保持单一 H1：索引原文的 H1（# NuGet 类库索引）降为 H2
-  const llmsIndexBody = index.join('\n').replace(/^# /, '## ');
+  // llms.txt 保持单一 H1：索引原文的 H1（# NuGet 类库索引）降为 H2；
+  // 索引表内 [查看](包名.md) 是相对 packages/index.md 的同级路径，
+  // 照抄进位于站点根的 llms.txt 会解析成 /包名.md 全断，须补 packages/ 前缀
+  const llmsIndexBody = index.join('\n')
+    .replace(/^# /, '## ')
+    .replace(/\]\((?!https?:|#|packages\/)([^)\s]+)\)/g, '](packages/$1)');
   const volumeLines = multiVolume
     ? `\n\n分卷（每卷目标 ${kb(AI_FULL_PART_LIMIT)} 以内；单包体积超过目标时所在卷会超出，可单卷整读）：\n\n${parts.map((part, partIndex) => `- [第 ${partIndex + 1}/${parts.length} 卷](${`llms-full-${partIndex + 1}.txt`})：${part.map(page => page.name).join('、')}`).join('\n')}`
     : '';

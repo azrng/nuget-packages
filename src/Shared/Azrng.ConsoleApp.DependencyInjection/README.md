@@ -3,7 +3,7 @@
 > 🚀 **现代化的控制台应用开发框架** - 简化依赖注入配置，专注业务逻辑
 
 [![NuGet](https://img.shields.io/nuget/v/Azrng.ConsoleApp.DependencyInjection)](https://www.nuget.org/packages/Azrng.ConsoleApp.DependencyInjection/)
-[![License](https://img.shields.io/github/license/azrng/nuget-packages)](LICENSE)
+[![License](https://img.shields.io/github/license/azrng/nuget-packages)](../../../LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-%3E%3D%208.0-purple.svg)](https://docs.microsoft.com/en-us/dotnet/core/)
 
 ## 📋 项目简介

@@ -8,7 +8,7 @@ import * as path from 'path';
 import { XmlParser } from './parser.js';
 import { generateIndexHtml, generateDataJson, generateAiDocs } from './generator.js';
 import { parseCsprojMetadata, ProjectMetadata } from './csproj.js';
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, rewriteRelativeLinksToRepo, RepoLinkContext } from './markdown.js';
 
 // ==================== 配置 ====================
 
@@ -25,6 +25,8 @@ const CONFIG = {
   stdoutMode: process.argv.includes('--stdout'),
   // 源码链接使用的仓库分支（默认分支为 master，与仓库 README 中 CHANGELOG 链接约定一致）
   sourceBranch: 'master',
+  // csproj 未写 <RepositoryUrl> 时的仓库地址兜底（本站点即该仓库的 Pages）
+  fallbackRepositoryUrl: 'https://github.com/azrng/nuget-packages',
   // 发布状态探测来源：NuGet 官方源；--no-nuget 关闭在线探测（离线/CI 无网时）
   nugetLookup: !process.argv.includes('--no-nuget')
 };
@@ -170,21 +172,51 @@ function buildProjectMetadataMap(projectPaths: string[]): Map<string, ProjectMet
 }
 
 /**
- * 读取每个项目的 README.md（与 csproj 同目录），渲染成 HTML，缓存为 assemblyName -> html
+ * 构造把项目 README 内相对链接改写为仓库直链所需的上下文。
+ * 同一目标只告警一次（Markdown 与 HTML 两条管线共用）。
+ */
+const missingLinkTargets = new Set<string>();
+function buildReadmeLinkContext(projectPath: string, meta: ProjectMetadata | undefined): RepoLinkContext {
+  return {
+    repositoryUrl: (meta?.repositoryUrl || CONFIG.fallbackRepositoryUrl).replace(/\/+$/, ''),
+    branch: CONFIG.sourceBranch,
+    directory: path.relative(projectRoot, path.dirname(projectPath)).replace(/\\/g, '/'),
+    statType: repoRelPath => {
+      try {
+        const st = fs.statSync(path.join(projectRoot, repoRelPath));
+        return st.isDirectory() ? 'dir' : 'file';
+      } catch {
+        return undefined;
+      }
+    },
+    onMissing: (repoRelPath, rawTarget) => {
+      if (missingLinkTargets.has(repoRelPath)) return;
+      missingLinkTargets.add(repoRelPath);
+      console.warn(`⚠️  README 链接目标不在仓库内（直链将 404）: ${rawTarget} → ${repoRelPath}`);
+    },
+  };
+}
+
+/**
+ * 读取每个项目的 README.md（与 csproj 同目录），缓存为 assemblyName -> Markdown / HTML
  *
  * 读取范围与 buildProjectMetadataMap / getXmlFilesForProjects 完全同源，
  * 都来自 getProjectsFromSlnx 返回的 projects 数组，严格绑定 PackPackages.slnx。
  * 文件名大小写不敏感（兼容 README.md / readme.md / Readme.md）；缺失则该项目不入 map。
  * 读取/渲染失败时 console.warn 跳过，不影响其它项目。
+ * 两条管线均先把相对链接改写为仓库直链（rewriteRelativeLinksToRepo）。
  */
-function buildProjectReadmeMarkdownMap(projectPaths: string[]): Map<string, string> {
+function buildProjectReadmeMarkdownMap(projectPaths: string[], metadataMap: Map<string, ProjectMetadata>): Map<string, string> {
   const map = new Map<string, string>();
   for (const projectPath of projectPaths) {
     const assemblyName = path.basename(projectPath, '.csproj');
     try {
       const projectDir = path.dirname(projectPath);
       const readmeFile = fs.readdirSync(projectDir).find(file => /^readme\.md$/i.test(file));
-      if (readmeFile) map.set(assemblyName, fs.readFileSync(path.join(projectDir, readmeFile), 'utf-8'));
+      if (!readmeFile) continue;
+      const md = fs.readFileSync(path.join(projectDir, readmeFile), 'utf-8');
+      // 产物发布在文档站，README 里按仓库目录书写的相对链接须改写为仓库直链
+      map.set(assemblyName, rewriteRelativeLinksToRepo(md, buildReadmeLinkContext(projectPath, metadataMap.get(assemblyName))));
     } catch (error) {
       console.warn(`⚠️ 读取 Markdown README 失败: ${projectPath}`, error);
     }
@@ -192,7 +224,7 @@ function buildProjectReadmeMarkdownMap(projectPaths: string[]): Map<string, stri
   return map;
 }
 
-function buildProjectReadmeMap(projectPaths: string[]): Map<string, string> {
+function buildProjectReadmeMap(projectPaths: string[], metadataMap: Map<string, ProjectMetadata>): Map<string, string> {
   const map = new Map<string, string>();
   for (const projectPath of projectPaths) {
     const assemblyName = path.basename(projectPath, '.csproj');
@@ -204,7 +236,7 @@ function buildProjectReadmeMap(projectPaths: string[]): Map<string, string> {
       if (!readmeFile) continue;
       const readmePath = path.join(projectDir, readmeFile);
       const md = fs.readFileSync(readmePath, 'utf-8');
-      const html = renderMarkdown(md);
+      const html = renderMarkdown(rewriteRelativeLinksToRepo(md, buildReadmeLinkContext(projectPath, metadataMap.get(assemblyName))));
       if (html) map.set(assemblyName, html);
     } catch (error) {
       console.warn(`⚠️  读取 README 失败: ${projectPath}`, error);
@@ -333,8 +365,8 @@ async function main(): Promise<void> {
   }
 
   // 读取每个项目的 README.md（严格绑定 slnx 同一份 projects），渲染成 HTML 注入对应 Assembly
-  const readmeMap = buildProjectReadmeMap(projects);
-  const readmeMarkdownMap = buildProjectReadmeMarkdownMap(projects);
+  const readmeMap = buildProjectReadmeMap(projects, metadataMap);
+  const readmeMarkdownMap = buildProjectReadmeMarkdownMap(projects, metadataMap);
   console.log(`📊 README: ${readmeMap.size}/${projects.length} 个项目含 README`);
 
   console.log(`📁 解决方案: ${path.basename(CONFIG.solutionFile)} (${projects.length} 个项目)`);

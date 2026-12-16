@@ -44,7 +44,7 @@ public class MyModule : IModule
 
 #### 2. 定义需要注入的服务
 
-使用 [[InjectOn]](InjectOnAttribute.cs) 特性标记需要自动注入的类：
+使用 [[InjectOn]](Attributes/InjectOnAttribute.cs) 特性标记需要自动注入的类：
 
 ```csharp
 [InjectOn(Lifetime = ServiceLifetime.Scoped, Scheme = InjectScheme.Any)]
@@ -56,7 +56,7 @@ public class UserService : IUserService
 
 #### 3. 定义模块依赖关系
 
-使用 [[InjectModule]]() 特性声明模块间的依赖关系：
+使用 [[InjectModule]](Attributes/InjectModuleAttribute.cs) 特性声明模块间的依赖关系：
 
 ```csharp
 [InjectModule<AnotherModule>]
@@ -85,7 +85,7 @@ var app = builder.Build();
 
 #### InjectOnAttribute
 
-[[InjectOn]]() 特性用于标记需要自动注入的类，具有以下属性：
+[[InjectOn]](Attributes/InjectOnAttribute.cs) 特性用于标记需要自动注入的类，具有以下属性：
 
 - `Lifetime`: 服务生命周期（Transient、Scoped、Singleton）
 - `Scheme`: 注入模式
@@ -116,7 +116,7 @@ public class MyService : IMyService, IAnotherService, IDisposable
 
 #### InjectModuleAttribute
 
-[[InjectModule]]() 特性用于声明模块依赖关系：
+[[InjectModule]](Attributes/InjectModuleAttribute.cs) 特性用于声明模块依赖关系：
 
 ```csharp
 // 泛型方式
