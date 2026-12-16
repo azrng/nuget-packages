@@ -10,7 +10,7 @@
  * - 新版数据与 UI 分离，前端 hash 路由按需渲染，天然免疫 GitHub Pages 子路径 base path 问题
  */
 
-import { ParsedData } from './parser.js';
+import { Assembly, ParsedData } from './parser.js';
 import { minifyCSS } from './utils.js';
 
 // ==================== 数据序列化 ====================
@@ -188,7 +188,7 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
       }
     }
   }
-  const packages = Array.from(assembliesByName.values()).map(assembly => {
+  const renderPackage = (assembly: Assembly, compact: boolean): string => {
     const lines = [
       `# ${assembly.title || assembly.name}`,
       '',
@@ -222,6 +222,8 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
         for (const member of type.members) {
           const signature = member.name;
           lines.push(`- **${member.type}** \`${signature}\`${member.summary ? ` — ${member.summary}` : ''}`);
+          // 紧凑模式（llms-full 及分卷）：只保留签名与一句话说明，省略参数/返回/备注/示例
+          if (compact) continue;
           if (member.params.length) {
             lines.push('  - 参数：');
             for (const param of member.params) lines.push(`    - \`${param.name}\` (${param.type})${param.description ? `：${param.description}` : ''}`);
@@ -233,8 +235,13 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
         lines.push('');
       }
     }
-    return { name: assembly.title || assembly.name, file: `${assembly.name}.md`, content: lines.join('\n') };
-  });
+    return lines.join('\n');
+  };
+  const packages = Array.from(assembliesByName.values()).map(assembly => ({
+    name: assembly.title || assembly.name,
+    file: `${assembly.name}.md`,
+    content: renderPackage(assembly, false),
+  }));
 
   const index = [
     '# NuGet 类库索引', '',
@@ -247,23 +254,60 @@ export function generateAiDocs(data: ParsedData): Map<string, string> {
     index.push(`| ${escapeCell(assembly.title || assembly.name)} (\`${escapeCell(assembly.name)}\`) | ${escapeCell(versionLabel(assembly))} | ${escapeCell(assembly.targetFrameworks?.join(', ') || '未提供')} | [查看](${encodeURIComponent(file)}) |`);
     docs.set(`packages/${file}`, packages.find(item => item.file === file)?.content || '');
   }
-  // llms.txt 保持单一 H1：索引原文的 H1（# NuGet 类库索引）降为 H2
-  const llmsIndexBody = index.join('\n').replace(/^# /, '## ');
-  docs.set('llms.txt', `# NuGet 类库文档\n\n${llmsIndexBody}\n\n## 全部包链接\n\n${Array.from(assembliesByName.values()).map(assembly => `- [${assembly.title || assembly.name}](packages/${encodeURIComponent(`${assembly.name}.md`)})`).join('\n')}\n\n## 完整索引\n\n[包索引](packages/index.md)\n`);
   docs.set('packages/index.md', `${index.join('\n')}\n`);
-  // llms-full.txt：全量内容一次拉取，便于 agent 单请求读取所有包文档。
-  // 每个包页只把自身顶级标题降为 H2（不动正文与代码块内的 #），保持全文单一 H1
-  const fullDoc = [
+  // llms-full.txt：紧凑渲染（README + API 签名清单，省略参数明细/返回/示例），
+  // 按目标体积分卷，供上下文有限的 agent 整卷读取；包页仍为全量明细
+  const compactPages = Array.from(assembliesByName.values()).map(assembly => ({
+    name: assembly.title || assembly.name,
+    content: renderPackage(assembly, true),
+  }));
+  const parts: Array<typeof compactPages> = [];
+  let currentPart: typeof compactPages = [];
+  let currentBytes = 0;
+  for (const page of compactPages) {
+    const bytes = Buffer.byteLength(page.content, 'utf8') + 10;
+    if (currentPart.length > 0 && currentBytes + bytes > AI_FULL_PART_LIMIT) {
+      parts.push(currentPart);
+      currentPart = [];
+      currentBytes = 0;
+    }
+    currentPart.push(page);
+    currentBytes += bytes;
+  }
+  if (currentPart.length > 0) parts.push(currentPart);
+  const multiVolume = parts.length > 1;
+  parts.forEach((part, partIndex) => {
+    if (!multiVolume) return;
+    const header = [
+      `# NuGet 类库文档（全量 · 第 ${partIndex + 1}/${parts.length} 卷）`,
+      '',
+      `本卷包含 ${part.length} 个包：${part.map(page => page.name).join('、')}。`,
+      '紧凑渲染（README + API 签名清单），不含参数明细与示例；参数级细节请读 packages/<程序集名>.md。',
+    ].join('\n');
+    // 每个包页只把自身顶级标题降为 H2（不动正文与代码块内的 #），保持全文单一 H1
+    docs.set(`llms-full-${partIndex + 1}.txt`, `${header}\n\n${part.map(page => page.content.replace(/^# /, '## ')).join('\n\n')}\n`);
+  });
+  const fullText = [
     '# NuGet 类库文档（全量）',
     '',
-    '本文件由各分包 Markdown 文档拼接而成，供 AI / agent 一次性读取；单个包也可只读 packages/<程序集名>.md。',
+    '本文件由各分包紧凑文档（README + API 签名清单）拼接而成，不含参数明细与示例；',
+    '参数级细节请读 packages/<程序集名>.md。超出模型上下文时优先读对应分卷（llms-full-N.txt）。',
     '',
-    ...Array.from(assembliesByName.values()).map(assembly =>
-      (packages.find(item => item.file === `${assembly.name}.md`)?.content || '').replace(/^# /, '## ')),
-  ];
-  docs.set('llms-full.txt', fullDoc.join('\n\n---\n\n') + '\n');
+    ...compactPages.map(page => page.content.replace(/^# /, '## ')),
+  ].join('\n\n---\n\n') + '\n';
+  docs.set('llms-full.txt', fullText);
+  const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`;
+  // llms.txt 保持单一 H1：索引原文的 H1（# NuGet 类库索引）降为 H2
+  const llmsIndexBody = index.join('\n').replace(/^# /, '## ');
+  const volumeLines = multiVolume
+    ? `\n\n分卷（每卷目标 ${kb(AI_FULL_PART_LIMIT)} 以内；单包体积超过目标时所在卷会超出，可单卷整读）：\n\n${parts.map((part, partIndex) => `- [第 ${partIndex + 1}/${parts.length} 卷](${`llms-full-${partIndex + 1}.txt`})：${part.map(page => page.name).join('、')}`).join('\n')}`
+    : '';
+  docs.set('llms.txt', `# NuGet 类库文档\n\n${llmsIndexBody}\n\n## 全部包链接\n\n${Array.from(assembliesByName.values()).map(assembly => `- [${assembly.title || assembly.name}](packages/${encodeURIComponent(`${assembly.name}.md`)})`).join('\n')}\n\n## 全量文档\n\n- [llms-full.txt](llms-full.txt) — 全部包紧凑文档（README + API 签名清单，约 ${kb(Buffer.byteLength(fullText, 'utf8'))}）。参数级细节请读对应包页。${volumeLines}\n\n## 完整索引\n\n[包索引](packages/index.md)\n`);
   return docs;
 }
+
+/** llms-full 分卷目标体积（字节，按 UTF-8 计） */
+const AI_FULL_PART_LIMIT = 200 * 1024;
 
 // ==================== HTML 壳生成 ====================
 
@@ -603,6 +647,13 @@ function route() {
     currentLibrary = lib;
     syncLibComboDisplay(lib);
     renderLibrary(lib);
+  } else if (parts[0] === 'search') {
+    // #/search/{q}
+    currentTypeKey = '';
+    var q = decodeURIComponent(parts.slice(1).join('/')).toLowerCase().trim();
+    currentLibrary = '';
+    syncLibComboDisplay('');
+    renderSearchPage(q);
   } else if (parts[0] === 'ns') {
     // #/ns/{ns}
     currentTypeKey = '';
@@ -1219,6 +1270,82 @@ function onLibraryChange(lib) {
 
 // ==================== 搜索 ====================
 var searchInput, searchResults;
+
+// 搜索结果页（#/search/<q>）：全量匹配跨类库的类型与成员，按类库分组展示
+function renderSearchPage(q) {
+  if (!q) {
+    setMainContent('<div class="page-header"><div class="page-header-left">' +
+      '<h1>搜索</h1><p class="page-description">在顶部搜索框输入关键字，或访问 #/search/&lt;关键字&gt;</p></div></div>');
+    renderNavTree(currentLibrary);
+    return;
+  }
+  var matched = searchIndex.filter(function(item) {
+    if (item.target === 'lib') {
+      return item.name && item.name.toLowerCase().indexOf(q) >= 0;
+    }
+    return (item.name && item.name.toLowerCase().indexOf(q) >= 0)
+      || (item.shortName && item.shortName.toLowerCase().indexOf(q) >= 0)
+      || (item.summary && item.summary.toLowerCase().indexOf(q) >= 0);
+  });
+
+  var html = '<div class="page-header"><div class="page-header-left">' +
+    '<h1>搜索结果</h1>' +
+    '<p class="page-description">关键字「' + escapeHtml(q) + '」共匹配 ' + matched.length + ' 条（类库 / 类型 / 成员）</p>' +
+    '</div></div>';
+
+  if (matched.length === 0) {
+    html += '<div class="lib-grid-empty">没有匹配结果。可尝试更短的关键字，或浏览 <a href="#/">类库总览</a>。</div>';
+  } else {
+    // 按类库分组，组内类库/类型在前、成员在后；每组最多 100 行，控制首屏 DOM 规模
+    var kindText = { M: 'Method', P: 'Property', F: 'Field', E: 'Event' };
+    var byLib = {};
+    matched.forEach(function(item) {
+      if (!byLib[item.lib]) byLib[item.lib] = [];
+      byLib[item.lib].push(item);
+    });
+    Object.keys(byLib).sort().forEach(function(lib) {
+      var items = byLib[lib];
+      var rank = function(i) { return i.target === 'lib' ? 0 : i.target === 'type' ? 1 : 2; };
+      items.sort(function(a, b) { return rank(a) - rank(b); });
+      var rows = items.slice(0, 100);
+      var moreCount = items.length - rows.length;
+      html += '<section class="content-section" data-ns="' + escapeHtml(lib) + '">' +
+        '<div class="section-header"><h2><a href="#/lib/' + encodeURIComponent(lib) + '">' + escapeHtml(stripXmlExt(lib)) + '</a></h2>' +
+        '<span class="section-badge">' + items.length + ' matches</span></div><div class="search-page-list">';
+      rows.forEach(function(item) {
+        if (item.target === 'lib') {
+          html += '<a class="search-row" href="#/lib/' + encodeURIComponent(item.lib) + '">' +
+            '<span class="search-row-kind">Library</span>' +
+            '<span class="search-row-name">' + escapeHtml(stripXmlExt(item.name)) + '</span>' +
+            '<span class="search-row-summary"></span></a>';
+          return;
+        }
+        var key = encodeKey(item.lib, item.name);
+        var owner = item.target === 'member' ? (item.name.split('.').slice(-2, -1)[0] || '') : '';
+        html += '<a class="search-row" href="#/type/' + encodeURIComponent(key) + '">' +
+          '<span class="search-row-kind">' + escapeHtml(item.target === 'type' ? item.kind : (kindText[item.kind] || item.kind)) + '</span>' +
+          '<span class="search-row-name">' + escapeHtml(item.shortName) +
+          (owner ? ' <span class="search-member-of">in ' + escapeHtml(owner) + '</span>' : '') + '</span>' +
+          '<span class="search-row-summary">' + escapeHtml(item.summary || '') + '</span></a>';
+      });
+      if (moreCount > 0) html += '<p class="member-hint">另有 ' + moreCount + ' 条匹配未展示，可细化关键字</p>';
+      html += '</div></section>';
+    });
+  }
+  setMainContent(html);
+  renderTocForSections();
+  renderNavTree(currentLibrary);
+}
+
+// 下拉框键盘导航：聚焦首/末结果，随后 Enter 触发原生链接跳转
+function pickFirstResult(reverse) {
+  var links = searchResults.querySelectorAll('a.search-result-item');
+  if (links.length === 0) return;
+  links.forEach(function(a) { a.style.outline = ''; });
+  var target = reverse ? links[links.length - 1] : links[0];
+  target.style.outline = '2px solid var(--accent)';
+  target.focus();
+}
 function initSearch() {
   searchInput = document.getElementById('searchInput');
   searchResults = document.getElementById('searchResults');
@@ -1287,12 +1414,25 @@ function initSearch() {
       }
     }
 
-    searchResults.innerHTML = html;
+    // 底部提示：Enter 查看全量结果页，方向键聚焦首条
+    searchResults.innerHTML = html + '<div class="search-footer">Enter 查看全部结果 · ↑↓ 聚焦首条 · Esc 关闭</div>';
     searchResults.classList.add('show');
   });
 
   searchInput.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') { searchResults.classList.remove('show'); this.blur(); }
+    if (e.key === 'Escape') { searchResults.classList.remove('show'); this.blur(); return; }
+    if (e.key === 'Enter') {
+      // Enter 打开全量搜索结果页（#/search/<q>），下拉框仅展示前若干条
+      var qv = this.value.toLowerCase().trim();
+      if (qv.length >= 1) navTo('search/' + encodeURIComponent(qv));
+      searchResults.classList.remove('show');
+      this.blur();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      pickFirstResult(e.key === 'ArrowUp');
+    }
   });
 
   document.addEventListener('click', function(e) {
@@ -1420,6 +1560,13 @@ body{font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica Ne
 .search-member-of{font-size:11px;color:var(--text-tertiary);font-weight:normal}
 .search-result-type{font-size:11px;color:var(--text-tertiary)}
 .search-empty{padding:12px;color:var(--text-tertiary);text-align:center;font-size:13px}
+.search-footer{padding:8px 12px;font-size:12px;color:var(--text-tertiary);border-top:1px solid var(--border-color)}
+.search-page-list{display:flex;flex-direction:column;gap:4px}
+.search-row{display:grid;grid-template-columns:72px minmax(220px,32%) 1fr;gap:12px;align-items:baseline;padding:8px 12px;border-radius:6px;text-decoration:none;color:inherit;background:var(--bg-secondary);transition:background .15s}
+.search-row:hover{background:var(--bg-hover)}
+.search-row-kind{font-size:11px;text-transform:uppercase;color:var(--accent);font-weight:600}
+.search-row-name{font-weight:600;font-size:14px;word-break:break-all}
+.search-row-summary{font-size:13px;color:var(--text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nav-tree{font-size:13px}
 .nav-empty{padding:12px;color:var(--text-tertiary);font-size:12px;text-align:center}
 .nav-item{margin-bottom:1px}

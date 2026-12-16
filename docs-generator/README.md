@@ -39,8 +39,9 @@ npm start
 生成的文档将保存在 `docs/` 目录：
 - `index.html` - UI 壳 + 前端 SPA 逻辑（约 30KB，不含数据）
 - `data.json` - 全量文档数据（前端按需 fetch）
-- `llms.txt` - AI 查阅入口与文档导航
-- `llms-full.txt` - 全量包文档（单文件拼接，供 agent 一次拉取）
+- `llms.txt` - AI 查阅入口与文档导航（含全量文档体积与分卷清单）
+- `llms-full.txt` - 全量包文档紧凑版（README + API 签名清单，省略参数明细/示例），供 agent 一次拉取
+- `llms-full-N.txt` - llms-full 超过约 200KB 时自动分卷（按包分组，每卷含包清单），单卷可直接整读
 - `packages/index.md` - 包索引（含版本、目标框架和包说明）
 - `packages/<程序集名>.md` - 按包整理的 Markdown 使用说明与 API
 
