@@ -27,6 +27,20 @@ namespace Common.Cache.Redis
             return _database.StringSetAsync(key, value, expiry);
         }
 
+        public async Task<bool> TryFillAsync(RedisKey key, RedisValue expected, RedisValue value, TimeSpan? expiry)
+        {
+            if (expected.IsNull)
+            {
+                return await _database.StringSetAsync(key, value, expiry, when: When.NotExists);
+            }
+
+            // 反序列化失败时只修复原来的坏值，避免回源期间覆盖其他请求的新写入。
+            var transaction = _database.CreateTransaction();
+            transaction.AddCondition(Condition.StringEqual(key, expected));
+            var write = transaction.StringSetAsync(key, value, expiry);
+            return await transaction.ExecuteAsync() && await write;
+        }
+
         public Task<bool> KeyDeleteAsync(RedisKey key)
         {
             return _database.KeyDeleteAsync(key);

@@ -13,6 +13,8 @@ namespace Common.Cache.Redis
 
         Task<bool> StringSetAsync(RedisKey key, RedisValue value, TimeSpan? expiry = null);
 
+        Task<bool> TryFillAsync(RedisKey key, RedisValue expected, RedisValue value, TimeSpan? expiry);
+
         Task<bool> KeyDeleteAsync(RedisKey key);
 
         Task<long> KeyDeleteAsync(RedisKey[] keys);

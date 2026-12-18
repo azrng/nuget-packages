@@ -175,6 +175,8 @@ var value = await _cacheProvider.GetAsync<bool>("bool:false"); // false
 
 同一个 Key 在高并发下首次未命中时，Provider 会按 Key 做同步，避免多个线程同时重复执行工厂方法。
 
+回源期间可以通过 Provider 对同一个 Key 写入新值。当前调用仍返回工厂结果，缓存保留并发写入的新值。写入、删除、续期和整数向计数器的转换按 Key 互斥。直接操作 `IMemoryCache` 不参与该同步。
+
 这能减少数据库或远程调用的重复压力。同步锁会在本次同 Key 等待队列结束后释放并清理，避免高基数 Key 长时间运行时持续占用锁对象。
 
 ### 5. `RemoveMatchKeyAsync` 使用通配符语义

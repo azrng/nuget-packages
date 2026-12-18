@@ -70,7 +70,7 @@ namespace Azrng.Cache.MemoryCache
                 return Task.FromResult(false);
             }
 
-            return Task.FromResult(ExecuteCacheOperation(() =>
+            return _keyManager.ExecuteMutationAsync(key, () => ExecuteCacheOperation(() =>
             {
                 SetCore(key, value, expiry ?? _memoryConfig.DefaultExpiry);
                 return true;
@@ -80,7 +80,7 @@ namespace Azrng.Cache.MemoryCache
         public Task<bool> RemoveAsync(string key)
         {
             EnsureKey(key);
-            return Task.FromResult(ExecuteCacheOperation(() =>
+            return _keyManager.ExecuteMutationAsync(key, () => ExecuteCacheOperation(() =>
             {
                 _cache.Remove(key);
                 _keyManager.UntrackKey(key);
@@ -88,7 +88,7 @@ namespace Azrng.Cache.MemoryCache
             }, false));
         }
 
-        public Task<int> RemoveAsync(IEnumerable<string> keys)
+        public async Task<int> RemoveAsync(IEnumerable<string> keys)
         {
             if (keys is null)
             {
@@ -100,32 +100,34 @@ namespace Azrng.Cache.MemoryCache
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 
-            if (keyList.Length == 0)
-            {
-                return Task.FromResult(0);
-            }
-
-            return Task.FromResult(ExecuteCacheOperation(() => RemoveKeys(keyList), 0));
+            return await RemoveKeysAsync(keyList) ?? 0;
         }
 
-        private int RemoveKeys(IEnumerable<string> keys)
+        private async Task<int?> RemoveKeysAsync(IEnumerable<string> keys)
         {
             var removedCount = 0;
             foreach (var item in keys)
             {
-                if (_cache.TryGetValue(item, out _))
+                // 逐键释放，避免不同批次以相反顺序持有多个键的锁。
+                var existed = await _keyManager.ExecuteMutationAsync(item, () => ExecuteCacheOperation<bool?>(() =>
+                {
+                    var found = _cache.TryGetValue(item, out _);
+                    _cache.Remove(item);
+                    _keyManager.UntrackKey(item);
+                    return found;
+                }, null));
+                if (!existed.HasValue)
+                    return null;
+                if (existed.Value)
                 {
                     removedCount++;
                 }
-
-                _cache.Remove(item);
-                _keyManager.UntrackKey(item);
             }
 
             return removedCount;
         }
 
-        public Task<bool> RemoveMatchKeyAsync(string prefixMatchStr)
+        public async Task<bool> RemoveMatchKeyAsync(string prefixMatchStr)
         {
             EnsureKey(prefixMatchStr, nameof(prefixMatchStr));
 
@@ -133,17 +135,13 @@ namespace Azrng.Cache.MemoryCache
             var cacheKeys = GetAllKeys();
             var matchedKeys = cacheKeys.Where(key => matcher.IsMatch(key)).ToArray();
 
-            return Task.FromResult(ExecuteCacheOperation(() =>
-            {
-                RemoveKeys(matchedKeys);
-                return true;
-            }, false));
+            return (await RemoveKeysAsync(matchedKeys)).HasValue;
         }
 
         public Task<bool> ExpireAsync(string key, TimeSpan expire)
         {
             EnsureKey(key);
-            return Task.FromResult(ExecuteCacheOperation(() =>
+            return _keyManager.ExecuteMutationAsync(key, () => ExecuteCacheOperation(() =>
             {
                 if (_cache.TryGetValue(key, out var value))
                 {
@@ -183,11 +181,11 @@ namespace Azrng.Cache.MemoryCache
             }
 
             // 慢路径：首次创建或从已有整数值迁移，按 key 加锁保证计数器只创建一次。
-            return await _keyManager.ExecuteSynchronizedAsync(key, () =>
+            return await _keyManager.ExecuteMutationAsync(key, () =>
             {
                 if (_cache.TryGetValue(key, out var current) && current is CounterBox lockedBox)
                 {
-                    return Task.FromResult(lockedBox.Add(delta));
+                    return lockedBox.Add(delta);
                 }
 
                 long initial = 0;
@@ -201,7 +199,7 @@ namespace Azrng.Cache.MemoryCache
                 var result = checked(initial + delta);
                 SetWithExpiration(key, new CounterBox { Value = result }, expiration);
                 // 发布后其他线程可能已修改计数，必须返回本次操作自己的结果。
-                return Task.FromResult(result);
+                return result;
             });
         }
 
@@ -250,10 +248,9 @@ namespace Azrng.Cache.MemoryCache
             }, null) ?? new Dictionary<string, object>());
         }
 
-        public Task RemoveAllKeyAsync()
+        public async Task RemoveAllKeyAsync()
         {
-            ExecuteCacheOperation(() => RemoveKeys(GetAllKeys()), 0);
-            return Task.CompletedTask;
+            await RemoveKeysAsync(GetAllKeys());
         }
 
         public List<string> GetAllKeys()
@@ -288,6 +285,7 @@ namespace Azrng.Cache.MemoryCache
             var effectiveExpiry = expiry ?? _memoryConfig.DefaultExpiry;
             return (await _keyManager.ExecuteSynchronizedAsync(key, async () =>
             {
+                var observed = _keyManager.GetRegistration(key);
                 try
                 {
                     if (TryGetCachedValue(key, out T? lockedCachedValue))
@@ -311,7 +309,16 @@ namespace Azrng.Cache.MemoryCache
                 {
                     try
                     {
-                        SetCore(key, value, effectiveExpiry);
+                        await _keyManager.ExecuteMutationAsync(key, () =>
+                        {
+                            // 允许替换读到的类型不匹配条目，但保留回源期间写入的新版本。
+                            var current = _keyManager.GetRegistration(key);
+                            if (current != null && !ReferenceEquals(current, observed))
+                                return false;
+
+                            SetCore(key, value, effectiveExpiry);
+                            return true;
+                        });
                     }
                     catch (Exception ex)
                     {
@@ -404,17 +411,12 @@ namespace Azrng.Cache.MemoryCache
         private void SetWithExpiration<T>(string key, T value, DateTimeOffset? expiration)
         {
             var options = new MemoryCacheEntryOptions { AbsoluteExpiration = expiration };
-            options.RegisterPostEvictionCallback(static (_, _, _, state) =>
-            {
-                if (state is CacheEntryRegistration registration &&
-                    !registration.Cache.TryGetValue(registration.Key, out _))
-                {
-                    registration.KeyManager.UntrackKey(registration.Key);
-                }
-            }, new CacheEntryRegistration(key, _cache, _keyManager));
+            var registration = new MemoryCacheKeyManager.KeyRegistration(expiration);
+            var manager = _keyManager;
+            options.RegisterPostEvictionCallback((_, _, _, _) => manager.UntrackKey(key, registration));
 
             _cache.Set(key, value, options);
-            _keyManager.TrackKey(key, expiration);
+            _keyManager.TrackKey(key, registration);
         }
 
         /// <summary>
@@ -454,7 +456,7 @@ namespace Azrng.Cache.MemoryCache
 
         private static Regex BuildWildcardRegex(string pattern)
         {
-            var builder = new StringBuilder("^");
+            var builder = new StringBuilder(@"\A");
             var insideCharacterGroup = false;
 
             foreach (var ch in pattern)
@@ -485,12 +487,13 @@ namespace Azrng.Cache.MemoryCache
                 builder.Append(insideCharacterGroup ? ch : Regex.Escape(ch.ToString()));
             }
 
-            builder.Append('$');
+            builder.Append(@"\z");
 
             try
             {
                 // 匹配删除是低频操作，无需 Compiled；加超时防御异常模式导致的回溯放大
-                return new Regex(builder.ToString(), RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                return new Regex(builder.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline,
+                    TimeSpan.FromSeconds(1));
             }
             catch (ArgumentException ex)
             {
@@ -559,8 +562,6 @@ namespace Azrng.Cache.MemoryCache
 
             return "其他原因";
         }
-
-        private sealed record CacheEntryRegistration(string Key, IMemoryCache Cache, MemoryCacheKeyManager KeyManager);
 
         /// <summary>
         /// 计数器容器：Value 通过 Interlocked 原子累加，条目本身在自增时不重建，从而保留过期时间。

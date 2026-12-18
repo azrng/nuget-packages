@@ -20,6 +20,7 @@ namespace Common.Cache.Redis
                 throw new ArgumentNullException(nameof(services));
             }
 
+            services.AddLogging();
             services.Configure(action ?? (_ => { }));
             services.TryAddSingleton<RedisManage>();
             services.TryAddSingleton<IRedisProvider, RedisProvider>();

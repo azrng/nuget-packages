@@ -7,6 +7,48 @@ namespace Common.Cache.Redis.Test
 {
     public class RedisProviderUnitTest
     {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task GetOrCreate_ConcurrentWriteWinsOverFactory(bool invalid)
+        {
+            var provider = CreateProvider(out _, out _);
+            if (invalid)
+                await provider.SetAsync("item", "invalid");
+
+            var result = await provider.GetOrCreateAsync<int>("item", async () =>
+            {
+                await provider.SetAsync("item", 22);
+                return 11;
+            });
+            Assert.Equal(11, result);
+            Assert.Equal(22, await provider.GetAsync<int>("item"));
+        }
+
+        [Fact]
+        public async Task UnsubscribeAll_DuringInitialization_DoesNotLeakHandler()
+        {
+            var provider = CreateProvider(out _, out var subscriber);
+            var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var resume = new ManualResetEventSlim();
+            subscriber.BeforeSubscribe = () =>
+            {
+                started.TrySetResult(true);
+                if (!resume.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException();
+            };
+
+            // 退订时底层尚未安装处理器，初始化完成后必须精确清理旧处理器。
+            var first = Task.Run(() => provider.SubscribeAsync<int>("channel", _ => { }));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var close = provider.UnsubscribeAllAsync("channel");
+            resume.Set();
+            var id = await first.WaitAsync(TimeSpan.FromSeconds(5));
+            await close.WaitAsync(TimeSpan.FromSeconds(5));
+            await provider.UnsubscribeAsync("channel", id);
+            Assert.Equal(0, await provider.PublishAsync("channel", 42));
+        }
+
         [Fact]
         public async Task GetOrCreateAsync_CachesDefaultValue()
         {

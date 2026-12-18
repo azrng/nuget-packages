@@ -9,20 +9,39 @@ namespace Azrng.Cache.MemoryCache
 {
     public sealed class MemoryCacheKeyManager
     {
-        private readonly ConcurrentDictionary<string, DateTimeOffset?> _trackedKeys = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, KeyRegistration> _trackedKeys = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, KeyLock> _keyLocks = new(StringComparer.Ordinal);
 
-        public void TrackKey(string key) => TrackKey(key, null);
-
-        internal DateTimeOffset? GetExpiration(string key) =>
-            _trackedKeys.TryGetValue(key, out var expiration) ? expiration : null;
-
-        internal void TrackKey(string key, DateTimeOffset? expiration)
+        public void TrackKey(string key)
         {
             if (!string.IsNullOrWhiteSpace(key))
-            {
-                _trackedKeys[key] = expiration;
-            }
+                _trackedKeys[key] = new KeyRegistration(null);
+        }
+
+        internal KeyRegistration? GetRegistration(string key) => _trackedKeys.GetValueOrDefault(key);
+
+        internal DateTimeOffset? GetExpiration(string key) => GetRegistration(key)?.Expiration;
+
+        internal void TrackKey(string key, KeyRegistration registration)
+        {
+            _trackedKeys[key] = registration;
+            // 容量不足或立即过期时，驱逐回调可能先于写入返回。
+            if (registration.Evicted)
+                UntrackKey(key, registration);
+        }
+
+        internal void UntrackKey(string key, KeyRegistration registration)
+        {
+            registration.Evicted = true;
+            // 旧条目的异步回调不能删除同名新条目，即使两者的过期时间相同。
+            _trackedKeys.TryRemove(new KeyValuePair<string, KeyRegistration>(key, registration));
+        }
+
+        internal sealed class KeyRegistration
+        {
+            internal KeyRegistration(DateTimeOffset? expiration) => Expiration = expiration;
+            internal DateTimeOffset? Expiration { get; }
+            internal volatile bool Evicted;
         }
 
         public void UntrackKey(string key)
@@ -51,6 +70,22 @@ namespace Azrng.Cache.MemoryCache
             finally
             {
                 keyLock.Semaphore.Release();
+                ReleaseKeyLock(key, keyLock);
+            }
+        }
+
+        // 回源可能长时间等待，显式写入只与同键的其他变更互斥，不等待数据工厂。
+        internal async Task<T> ExecuteMutationAsync<T>(string key, Func<T> action)
+        {
+            var keyLock = RentKeyLock(key);
+            await keyLock.Mutation.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                keyLock.Mutation.Release();
                 ReleaseKeyLock(key, keyLock);
             }
         }
@@ -88,11 +123,14 @@ namespace Azrng.Cache.MemoryCache
             }
 
             keyLock.Semaphore.Dispose();
+            keyLock.Mutation.Dispose();
         }
 
         private sealed class KeyLock
         {
             public SemaphoreSlim Semaphore { get; } = new(1, 1);
+
+            public SemaphoreSlim Mutation { get; } = new(1, 1);
 
             public object SyncRoot { get; } = new();
 

@@ -1,6 +1,10 @@
 ﻿using Azrng.Cache.Core;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using System;
 
 namespace Azrng.Cache.MemoryCache
@@ -22,7 +26,11 @@ namespace Azrng.Cache.MemoryCache
             services.TryAddSingleton<MemoryCacheKeyManager>();
             // Provider 无实例状态（状态在单例的 IMemoryCache/KeyManager 中），
             // 注册为 Singleton 与 Redis 实现保持一致，单例服务也能直接注入 ICacheProvider。
-            services.TryAddSingleton<MemoryCacheProvider>();
+            services.TryAddSingleton(sp => new MemoryCacheProvider(
+                sp.GetRequiredService<IMemoryCache>(),
+                sp.GetRequiredService<IOptions<MemoryCacheOptions>>(),
+                sp.GetService<ILogger<MemoryCacheProvider>>() ?? NullLogger<MemoryCacheProvider>.Instance,
+                sp.GetRequiredService<MemoryCacheKeyManager>()));
             services.TryAddSingleton<IMemoryCacheProvider>(sp => sp.GetRequiredService<MemoryCacheProvider>());
             services.TryAddSingleton<ICacheProvider>(sp => sp.GetRequiredService<MemoryCacheProvider>());
 

@@ -184,15 +184,17 @@ public async Task<T> GetOrCreateAsync<T>(string key, Func<Task<T>> getData, Time
         return cached;
 
     // 缓存未命中，从数据源获取
-    value = await getData();
+    var value = await getData();
 
-    // 根据配置决定是否缓存
+    // 按最初读取的状态有条件地回填
     if (ShouldCacheValue(value))
-        await database.StringSetAsync(redisKey, JsonConvert.SerializeObject(value), expiry);
+        await database.TryFillAsync(redisKey, rawValue, JsonConvert.SerializeObject(value), expiry);
 
     return value;
 }
 ```
+
+键缺失时使用 `SET NX`。反序列化失败时通过 Redis 事务检查原值仍相同再替换。回填条件不满足时，当前调用返回工厂结果，缓存保留并发写入的值。
 
 ##### 3.4 模糊匹配删除 (SCAN 策略)
 
@@ -357,6 +359,7 @@ sequenceDiagram
    - 后台任务监控取消令牌
    - 取消时自动移除订阅者
    - 最后一个订阅者离开时取消 Redis 订阅
+   - 强制退订与初始化重叠时，等待底层订阅建立后再移除该订阅的处理器
 
 4. **线程安全**
    - 频道级别使用 `ConcurrentDictionary`

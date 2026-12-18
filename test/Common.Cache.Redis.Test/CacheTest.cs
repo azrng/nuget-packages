@@ -15,6 +15,50 @@ public class CacheTest
         _testOutputHelper = testOutputHelper;
     }
 
+    [RedisIntegrationFact]
+    public async Task GetOrCreate_DoesNotOverwriteConcurrentSet()
+    {
+        foreach (var invalid in new[] { false, true })
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var ttl = TimeSpan.FromMinutes(1);
+            try
+            {
+                if (invalid)
+                    await _cacheProvider.SetAsync(key, "invalid", ttl);
+
+                var result = await _cacheProvider.GetOrCreateAsync<int>(key, async () =>
+                {
+                    await _cacheProvider.SetAsync(key, 22, ttl);
+                    return 11;
+                }, ttl);
+                Assert.Equal(11, result);
+                Assert.Equal(22, await _cacheProvider.GetAsync<int>(key));
+            }
+            finally
+            {
+                await _cacheProvider.RemoveAsync(key);
+            }
+        }
+    }
+
+    [RedisIntegrationFact]
+    public async Task GetOrCreate_ReplacesUnchangedInvalidValue()
+    {
+        var key = Guid.NewGuid().ToString("N");
+        var ttl = TimeSpan.FromMinutes(1);
+        try
+        {
+            await _cacheProvider.SetAsync(key, "invalid", ttl);
+            await _cacheProvider.GetOrCreateAsync(key, () => 11, ttl);
+            Assert.Equal(11, await _cacheProvider.GetAsync<int>(key));
+        }
+        finally
+        {
+            await _cacheProvider.RemoveAsync(key);
+        }
+    }
+
     /// <summary>
     /// 获取字符然后设置字符串最后删除字符串
     /// </summary>

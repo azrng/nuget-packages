@@ -101,6 +101,17 @@ namespace Common.Cache.Redis.Test
             return Task.FromResult(true);
         }
 
+        public Task<bool> TryFillAsync(RedisKey key, RedisValue expected, RedisValue value, TimeSpan? expiry)
+        {
+            var actualKey = key.ToString();
+            var written = expected.IsNull
+                ? _values.TryAdd(actualKey, value)
+                : _values.TryUpdate(actualKey, value, expected);
+            if (written)
+                _expirations[actualKey] = expiry.HasValue ? DateTimeOffset.UtcNow.Add(expiry.Value) : null;
+            return Task.FromResult(written);
+        }
+
         public Task<bool> KeyDeleteAsync(RedisKey key)
         {
             var actualKey = key.ToString();
@@ -206,6 +217,8 @@ namespace Common.Cache.Redis.Test
 
         public ConcurrentBag<string> UnsubscribedChannels { get; } = new();
 
+        public Action? BeforeSubscribe { get; set; }
+
         public Task<long> PublishAsync(RedisChannel channel, RedisValue message)
         {
             var channelName = channel.ToString();
@@ -237,6 +250,7 @@ namespace Common.Cache.Redis.Test
 
         public void Subscribe(RedisChannel channel, Action<RedisChannel, RedisValue> handler)
         {
+            BeforeSubscribe?.Invoke();
             var key = channel.ToString();
             lock (_lock)
             {

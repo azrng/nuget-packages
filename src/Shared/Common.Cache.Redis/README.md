@@ -97,6 +97,10 @@ public class MyService
 }
 ```
 
+### 并发回填
+
+`GetOrCreateAsync` 在键缺失时使用 `SET NX` 回填。若缓存内容反序列化失败，修复原值需要 Redis 事务权限（包括 `WATCH`、`MULTI`、`EXEC`）。回源期间若已有其他请求写入新值，当前调用仍返回工厂结果，缓存保留新值。
+
 ### 字符串兼容性
 
 字符串读写重载可交叉使用，`GetOrCreateAsync<string>` 也能读取普通字符串。空字符串在启用 `CacheEmptyCollections` 时视为命中。非泛型写入保留原文，两端带双引号的文本会再编码一层以保留引号。泛型写入、`GetOrCreateAsync` 和发布订阅仍使用 JSON。

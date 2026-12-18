@@ -77,11 +77,12 @@ namespace Common.Cache.Redis
 
             var redisKey = GetKey(key);
             IRedisDatabase? database;
+            RedisValue rawValue;
 
             try
             {
                 database = await _redisManage.GetDatabaseAsync();
-                var rawValue = await database.StringGetAsync(redisKey);
+                rawValue = await database.StringGetAsync(redisKey);
 
                 if (!rawValue.IsNull && TryReadCacheValue(rawValue, out T? cachedValue))
                 {
@@ -105,7 +106,7 @@ namespace Common.Cache.Redis
             {
                 if (ShouldCacheValue(value))
                 {
-                    await database.StringSetAsync(redisKey, JsonConvert.SerializeObject(value), expiry);
+                    await database.TryFillAsync(redisKey, rawValue, JsonConvert.SerializeObject(value), expiry);
                 }
                 else
                 {
@@ -698,9 +699,11 @@ namespace Common.Cache.Redis
                     createdSubscription.FailInitialization(ex);
                     _activeSubscriptions.TryRemove(
                         new KeyValuePair<string, ChannelSubscription>(subscriptionKey, createdSubscription));
-                    createdSubscription.TryBeginClose();
-                    createdSubscription.CancellationTokenSource.Cancel();
-                    createdSubscription.Dispose();
+                    if (createdSubscription.TryBeginClose())
+                    {
+                        createdSubscription.CancellationTokenSource.Cancel();
+                        createdSubscription.Dispose();
+                    }
                     throw;
                 }
             }
@@ -795,6 +798,8 @@ namespace Common.Cache.Redis
                 }
 
                 subscription.CancellationTokenSource.Cancel();
+                // 强制退订可早于底层 Subscribe 完成，必须等处理器安装后再精确移除。
+                await subscription.Initialization.ConfigureAwait(false);
                 var redisSubscriber = await _redisManage.GetSubscriberAsync();
                 // 按 handler 精确退订：同频道若已有新建订阅，其处理器不受影响
                 redisSubscriber.Unsubscribe(redisChannel, subscription.RedisHandler);

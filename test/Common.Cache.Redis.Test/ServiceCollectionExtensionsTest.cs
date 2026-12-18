@@ -8,6 +8,14 @@ namespace Common.Cache.Redis.Test
     public class ServiceCollectionExtensionsTest
     {
         [Fact]
+        public void Registration_WorksWithoutHostLogging()
+        {
+            var services = new ServiceCollection().AddRedisCacheStore();
+            // 构建时校验构造函数依赖，避免单元测试发起真实连接。
+            using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+        }
+
+        [Fact]
         public void AddRedisCacheStore_RegistersSingleSharedProvider()
         {
             var services = new ServiceCollection();
