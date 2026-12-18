@@ -5,7 +5,7 @@
         <Authors>Azrng</Authors>
         <Copyright>版权归Azrng所有</Copyright>
         <Description>基于Redis的分布式缓存实现，适用于多实例共享缓存场景</Description>
-        <Version>3.1.0</Version>
+        <Version>3.1.1</Version>
         <PackageId>Common.Cache.Redis</PackageId>
         <PackageProjectUrl>https://azrng.github.io/nuget-docs</PackageProjectUrl>
         <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
