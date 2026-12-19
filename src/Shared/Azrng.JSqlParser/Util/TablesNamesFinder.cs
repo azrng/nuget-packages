@@ -3,6 +3,7 @@ using Azrng.JSqlParser.Expression.Cnf;
 using Azrng.JSqlParser.Expression.Operators.Arithmetic;
 using Azrng.JSqlParser.Expression.Operators.Conditional;
 using Azrng.JSqlParser.Expression.Operators.Relational;
+using Azrng.JSqlParser.Parser;
 using Azrng.JSqlParser.Schema;
 using Azrng.JSqlParser.Statement.Select;
 
@@ -518,6 +519,11 @@ public class TablesNamesFinder : IExpressionVisitor<object?>, Statement.IStateme
             if (op is Statement.Piped.JoinPipeOperator joinOp && joinOp.Join.RightItem is Table pipeJoinTable)
                 AddTable(pipeJoinTable);
         }
+
+        // FROM-first 的尾部保留原文，使用同一解析器补回其中的子查询和来源表。
+        var tail = SqlParser.ParseNullable(fromQuery.SelectBodyText ?? string.Empty);
+        if (tail != null)
+            tail.Accept(this);
     }
 
     private void VisitValues(Values values)
@@ -552,6 +558,18 @@ public class TablesNamesFinder : IExpressionVisitor<object?>, Statement.IStateme
         else if (fromItem is JsonTable jsonTable)
         {
             jsonTable.JsonExpression?.Accept(this);
+        }
+        else if (fromItem is MatchRecognize matchRecognize)
+        {
+            VisitFromItem(matchRecognize.Input);
+            if (matchRecognize.PartitionKeys != null)
+                foreach (var expression in matchRecognize.PartitionKeys) expression.Accept(this);
+            if (matchRecognize.OrderByElements != null)
+                foreach (var orderBy in matchRecognize.OrderByElements) orderBy.Expression.Accept(this);
+            if (matchRecognize.Measures != null)
+                foreach (var item in matchRecognize.Measures) item.Expression.Accept(this);
+            if (matchRecognize.Defines != null)
+                foreach (var define in matchRecognize.Defines) define.Expression?.Accept(this);
         }
     }
 
@@ -778,7 +796,10 @@ public class TablesNamesFinder : IExpressionVisitor<object?>, Statement.IStateme
     public object? Visit<S>(Expression.ColumnsExpression columnsExpression, S context)
     {
         columnsExpression.Pattern.Accept(this);
-        columnsExpression.Apply?.Accept(this);
+        foreach (var apply in columnsExpression.GetAllApplyExpressions())
+            apply.Accept(this);
+        foreach (var item in columnsExpression.GetAllReplaceItems())
+            item.Expression.Accept(this);
         return null;
     }
 

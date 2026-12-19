@@ -880,13 +880,13 @@ public partial class AstBuilderVisitor
             foreach (var t in context.columnsTransformer())
             {
                 if (t.APPLY() != null)
-                    columns.Apply = (Expression.IExpression)Visit(t.expression());
+                    columns.AddApply((Expression.IExpression)Visit(t.expression()));
                 else if (t.EXCEPT() != null)
-                    columns.Except = t.identifierList() != null
+                    columns.AddExcept(t.identifierList() != null
                         ? t.identifierList().identifier().Select(i => i.GetText()).ToList()
-                        : new List<string> { t.identifier().GetText() };
+                        : new List<string> { t.identifier().GetText() });
                 else if (t.REPLACE() != null)
-                    columns.Replace = t.selectItem().Select(i => (SelectItem)Visit(i)).ToList();
+                    columns.AddReplace(t.selectItem().Select(i => (SelectItem)Visit(i)).ToList());
             }
             return new SelectItem(columns);
         }

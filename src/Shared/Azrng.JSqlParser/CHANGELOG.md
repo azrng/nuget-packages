@@ -4,6 +4,15 @@
 
 ## 版本历史
 
+### 1.0.0-rc3
+
+- 修复 PostgreSQL `CREATE EXTENSION ... VERSION` 关键字缺少 lexer 规则导致的解析失败。
+- 修复 ClickHouse `WITH FILL` 省略可选子句时的 AST 字段错位。
+- 补齐 T149 新增语句的 `Descendants<T>()` 根节点遍历。
+- 修复 `COLUMNS ... REPLACE` 表达式遍历和多个变换器的顺序保留。
+- 修复 `MATCH_RECOGNIZE` 来源表和 DuckDB FROM-first 尾部的表名提取。
+- 新增审查问题回归测试。
+
 ### 1.0.0-rc2
 
 同步上游 JSqlParser 5.4 正式版（tag `jsqlparser-5.4`，commit `e847e94b`，2026-09-13）全部能力缺口（T148 第一档 7 项 + T149 第二/三档清仓）。**含一处建模变更**：`FROM unnest(arr)` 从 `TableFunction` 改为专用 `UnnestTable` 节点，其余为新增字段/类型与文法能力。

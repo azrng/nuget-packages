@@ -1,4 +1,5 @@
 using Azrng.JSqlParser.Models;
+using Azrng.JSqlParser.Parser;
 using Azrng.JSqlParser.Statement;
 using Azrng.JSqlParser.Statement.Select;
 using Azrng.JSqlParser.Statement.Piped;
@@ -70,6 +71,11 @@ internal static class TableReferencesExtractor
                     foreach (var join in fromQuery.Joins)
                         CollectFromItem(join.RightItem, result);
                 }
+                if (!string.IsNullOrWhiteSpace(fromQuery.SelectBodyText) &&
+                    SqlParser.ParseNullable(fromQuery.SelectBodyText) is Select selectBody)
+                {
+                    CollectFromSelect(selectBody, result);
+                }
                 break;
 
             case Values values:
@@ -106,6 +112,10 @@ internal static class TableReferencesExtractor
 
             case JsonTable:
                 // JSON_TABLE 的源是 JSON 表达式，不引用数据库表
+                break;
+
+            case MatchRecognize matchRecognize:
+                CollectFromItem(matchRecognize.Input, result);
                 break;
         }
     }

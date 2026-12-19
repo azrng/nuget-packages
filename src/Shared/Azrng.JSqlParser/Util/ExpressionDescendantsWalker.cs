@@ -341,7 +341,10 @@ internal sealed class ExpressionDescendantsWalker : IExpressionVisitor<object?>
     {
         _onVisit(columnsExpression);
         columnsExpression.Pattern.Accept(this, context);
-        columnsExpression.Apply?.Accept(this, context);
+        foreach (var apply in columnsExpression.GetAllApplyExpressions())
+            apply.Accept(this, context);
+        foreach (var item in columnsExpression.GetAllReplaceItems())
+            item.Expression.Accept(this, context);
         return default;
     }
 

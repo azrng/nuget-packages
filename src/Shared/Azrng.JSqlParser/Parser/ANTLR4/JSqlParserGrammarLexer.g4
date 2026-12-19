@@ -670,6 +670,7 @@ TYPE            : [Tt][Yy][Pp][Ee] ;
 UNLOGGED        : [Uu][Nn][Ll][Oo][Gg][Gg][Ee][Dd] ;
 VALIDATE        : [Vv][Aa][Ll][Ii][Dd][Aa][Tt][Ee] ;
 VERIFY          : [Vv][Ee][Rr][Ii][Ff][Yy] ;
+VERSION         : [Vv][Ee][Rr][Ss][Ii][Oo][Nn] ;
 VISIBLE         : [Vv][Ii][Ss][Ii][Bb][Ll][Ee] ;
 VOLATILE        : [Vv][Oo][Ll][Aa][Tt][Ii][Ll][Ee] ;
 TRANSACTION     : [Tt][Rr][Aa][Nn][Ss][Aa][Cc][Tt][Ii][Oo][Nn] ;

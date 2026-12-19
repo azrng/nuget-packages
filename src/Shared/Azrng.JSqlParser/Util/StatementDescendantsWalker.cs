@@ -140,4 +140,36 @@ internal sealed class StatementDescendantsWalker : StatementVisitorAdapter<objec
     public override object? Visit<S>(Select.TableStatement tableStatement, S context) { _onVisit(tableStatement); return default; }
     public override object? Visit<S>(Export.ExportStatement export, S context) { _onVisit(export); return default; }
     public override object? Visit<S>(Import.ImportStatement import, S context) { _onVisit(import); return default; }
+
+    // T149 新增语句：回调根节点，并保留默认 visitor 对嵌套语句的递归行为
+    public override object? Visit<S>(Create.Role.CreateRole createRole, S context) { _onVisit(createRole); return default; }
+    public override object? Visit<S>(Create.Domain.CreateDomain createDomain, S context) { _onVisit(createDomain); return default; }
+    public override object? Visit<S>(Create.Extension.CreateExtension createExtension, S context) { _onVisit(createExtension); return default; }
+    public override object? Visit<S>(Create.Publication.CreatePublication createPublication, S context) { _onVisit(createPublication); return default; }
+    public override object? Visit<S>(Create.Subscription.CreateSubscription createSubscription, S context) { _onVisit(createSubscription); return default; }
+    public override object? Visit<S>(Create.Trigger.CreateTrigger createTrigger, S context)
+    {
+        _onVisit(createTrigger);
+        createTrigger.Body?.Accept(this, context);
+        return default;
+    }
+    public override object? Visit<S>(Create.Event.CreateEvent createEvent, S context)
+    {
+        _onVisit(createEvent);
+        createEvent.Body?.Accept(this, context);
+        return default;
+    }
+    public override object? Visit<S>(DoStatement doStatement, S context) { _onVisit(doStatement); return default; }
+    public override object? Visit<S>(Export.ExportData exportData, S context)
+    {
+        _onVisit(exportData);
+        exportData.Select?.Accept(this, context);
+        return default;
+    }
+    public override object? Visit<S>(LoadDataStatement loadData, S context) { _onVisit(loadData); return default; }
+    public override object? Visit<S>(AssertStatement assert, S context) { _onVisit(assert); return default; }
+    public override object? Visit<S>(DuckDb.CopyStatement copy, S context) { _onVisit(copy); return default; }
+    public override object? Visit<S>(DuckDb.AttachStatement attach, S context) { _onVisit(attach); return default; }
+    public override object? Visit<S>(DuckDb.PragmaStatement pragma, S context) { _onVisit(pragma); return default; }
+    public override object? Visit<S>(Create.Macro.CreateMacro createMacro, S context) { _onVisit(createMacro); return default; }
 }

@@ -314,10 +314,11 @@ public partial class AstBuilderVisitor
     {
         var fill = new WithFillClause();
         var exprs = context.expression();
-        if (exprs.Length > 0) fill.From = (IExpression)Visit(exprs[0]);
-        if (exprs.Length > 1) fill.To = (IExpression)Visit(exprs[1]);
-        if (exprs.Length > 2) fill.Step = (IExpression)Visit(exprs[2]);
-        if (exprs.Length > 3) fill.Staleness = (IExpression)Visit(exprs[3]);
+        var index = 0;
+        if (context.FROM() != null) fill.From = (IExpression)Visit(exprs[index++]);
+        if (context.TO() != null) fill.To = (IExpression)Visit(exprs[index++]);
+        if (context.STEP() != null) fill.Step = (IExpression)Visit(exprs[index++]);
+        if (context.STALENESS() != null) fill.Staleness = (IExpression)Visit(exprs[index]);
         return fill;
     }
 

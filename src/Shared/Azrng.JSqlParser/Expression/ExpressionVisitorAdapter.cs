@@ -276,7 +276,10 @@ public class ExpressionVisitorAdapter<T> : IExpressionVisitor<T>
     public virtual T Visit<S>(ColumnsExpression columnsExpression, S context)
     {
         columnsExpression.Pattern.Accept(this, context);
-        columnsExpression.Apply?.Accept(this, context);
+        foreach (var apply in columnsExpression.GetAllApplyExpressions())
+            apply.Accept(this, context);
+        foreach (var item in columnsExpression.GetAllReplaceItems())
+            item.Expression.Accept(this, context);
         return default!;
     }
 
