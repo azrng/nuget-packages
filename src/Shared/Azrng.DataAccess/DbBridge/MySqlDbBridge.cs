@@ -66,7 +66,15 @@ WHERE TABLE_SCHEMA = @schema_name
        c.DATA_TYPE AS ColumnType,
        c.COLUMN_DEFAULT AS ColumnDefault,
        c.COLUMN_COMMENT AS ColumnComment,
-       CASE WHEN c.EXTRA = 'auto_increment' THEN TRUE ELSE FALSE END AS IsIdentity,
+       c.EXTRA LIKE '%auto_increment%' AS IsIdentity,
+       CASE WHEN c.EXTRA LIKE '%auto_increment%' THEN 'AutoIncrement'
+            WHEN c.EXTRA LIKE '%VIRTUAL GENERATED%' THEN 'Virtual'
+            WHEN c.EXTRA LIKE '%STORED GENERATED%' THEN 'Stored'
+            WHEN c.COLUMN_DEFAULT IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
+       COALESCE(NULLIF(c.GENERATION_EXPRESSION, ''), c.COLUMN_DEFAULT) AS GenerationExpression,
+       c.GENERATION_EXPRESSION = '' AS IsInsertable,
+       c.GENERATION_EXPRESSION = '' AS IsUpdatable,
+       IF(c.COLUMN_KEY = 'PRI', TRUE, NULL) AS IsPrimaryKeyUnique,
        CASE WHEN c.IS_NULLABLE = 'YES' THEN TRUE ELSE FALSE END AS IsNull,
        CASE WHEN c.COLUMN_KEY = 'PRI' THEN TRUE ELSE FALSE END AS IsPrimaryKey,
        CASE
@@ -82,7 +90,8 @@ WHERE TABLE_SCHEMA = @schema_name
        c.ORDINAL_POSITION AS RowNumber
 FROM information_schema.COLUMNS c
 WHERE c.TABLE_SCHEMA = @schema_name
-  AND c.TABLE_NAME = @table_name;"
+  AND c.TABLE_NAME = @table_name
+ORDER BY c.ORDINAL_POSITION;"
                 },
                 {
                     SystemOperatorConst.SchemaColumn,
@@ -94,7 +103,15 @@ WHERE c.TABLE_SCHEMA = @schema_name
        c.DATA_TYPE AS ColumnType,
        c.COLUMN_DEFAULT AS ColumnDefault,
        c.COLUMN_COMMENT AS ColumnComment,
-       CASE WHEN c.EXTRA = 'auto_increment' THEN TRUE ELSE FALSE END AS IsIdentity,
+       c.EXTRA LIKE '%auto_increment%' AS IsIdentity,
+       CASE WHEN c.EXTRA LIKE '%auto_increment%' THEN 'AutoIncrement'
+            WHEN c.EXTRA LIKE '%VIRTUAL GENERATED%' THEN 'Virtual'
+            WHEN c.EXTRA LIKE '%STORED GENERATED%' THEN 'Stored'
+            WHEN c.COLUMN_DEFAULT IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
+       COALESCE(NULLIF(c.GENERATION_EXPRESSION, ''), c.COLUMN_DEFAULT) AS GenerationExpression,
+       c.GENERATION_EXPRESSION = '' AS IsInsertable,
+       c.GENERATION_EXPRESSION = '' AS IsUpdatable,
+       IF(c.COLUMN_KEY = 'PRI', TRUE, NULL) AS IsPrimaryKeyUnique,
        CASE WHEN c.IS_NULLABLE = 'YES' THEN TRUE ELSE FALSE END AS IsNull,
        CASE WHEN c.COLUMN_KEY = 'PRI' THEN TRUE ELSE FALSE END AS IsPrimaryKey,
        CASE
@@ -109,7 +126,8 @@ WHERE c.TABLE_SCHEMA = @schema_name
            END AS IsForeignKey,
        c.ORDINAL_POSITION AS RowNumber
 FROM information_schema.COLUMNS c
-WHERE c.TABLE_SCHEMA = @schema_name;"
+WHERE c.TABLE_SCHEMA = @schema_name
+ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION;"
                 },
                 {
                     SystemOperatorConst.TablePrimary,

@@ -12,6 +12,7 @@ namespace Azrng.DataAccess.DbBridge
         public override Dictionary<string, string> QuerySqlMap =>
             new()
             {
+                { SystemOperatorConst.DbName, "SELECT name FROM system.databases;" },
                 { SystemOperatorConst.SchemaName, "SELECT name AS Schema_name FROM system.databases;" },
                 { SystemOperatorConst.SchemaInfo, "SELECT name AS SchemaName, NULL AS SchemaComment FROM system.databases;" },
                 {
@@ -46,13 +47,20 @@ WHERE database = @schema_name
            WHEN c.type LIKE 'FixedString(%' THEN CAST(substring(c.type, 13, length(c.type) - 13) AS Int32)
            WHEN c.type LIKE 'String(%' THEN CAST(substring(c.type, 8, length(c.type) - 8) AS Int32)
            WHEN c.type LIKE 'Decimal(%' THEN CAST(substring(c.type, 8, position(c.type, ',') - 8) AS Int32)
-           WHEN c.type LIKE 'Enum%' THEN CAST(substring(c.type, 6, position(c.type, '(') - 6) AS Int32)
            ELSE NULL
            END AS ColumnLength,
        c.default_expression AS ColumnDefault,
        c.comment AS ColumnComment,
        FALSE AS IsIdentity,
-       CASE WHEN c.type LIKE 'Nullable(%' THEN TRUE ELSE FALSE END AS IsNull,
+       multiIf(c.default_kind = '', 'None', c.default_kind = 'DEFAULT', 'Default',
+               c.default_kind = 'ALIAS', 'Alias', c.default_kind = 'MATERIALIZED', 'Materialized',
+               c.default_kind = 'EPHEMERAL', 'Ephemeral', 'Unknown') AS GenerationKind,
+       nullIf(c.default_expression, '') AS GenerationExpression,
+       c.default_kind IN ('', 'DEFAULT', 'EPHEMERAL') AS IsInsertable,
+       c.default_kind IN ('', 'DEFAULT') AND NOT c.is_in_sorting_key AND NOT c.is_in_partition_key
+           AND NOT c.is_in_primary_key AS IsUpdatable,
+       if(c.is_in_primary_key, false, NULL) AS IsPrimaryKeyUnique,
+       (startsWith(c.type, 'Nullable(') OR startsWith(c.type, 'LowCardinality(Nullable(')) AS IsNull,
        c.is_in_primary_key AS IsPrimaryKey,
        FALSE AS IsForeignKey,
        row_number() OVER (PARTITION BY t.name ORDER BY c.position) AS RowNumber
@@ -71,13 +79,20 @@ ORDER BY t.name, c.position;"
            WHEN c.type LIKE 'FixedString(%' THEN CAST(substring(c.type, 13, length(c.type) - 13) AS Int32)
            WHEN c.type LIKE 'String(%' THEN CAST(substring(c.type, 8, length(c.type) - 8) AS Int32)
            WHEN c.type LIKE 'Decimal(%' THEN CAST(substring(c.type, 8, position(c.type, ',') - 8) AS Int32)
-           WHEN c.type LIKE 'Enum%' THEN CAST(substring(c.type, 6, position(c.type, '(') - 6) AS Int32)
            ELSE NULL
            END AS ColumnLength,
        c.default_expression AS ColumnDefault,
        c.comment AS ColumnComment,
        FALSE AS IsIdentity,
-       CASE WHEN c.type LIKE 'Nullable(%' THEN TRUE ELSE FALSE END AS IsNull,
+       multiIf(c.default_kind = '', 'None', c.default_kind = 'DEFAULT', 'Default',
+               c.default_kind = 'ALIAS', 'Alias', c.default_kind = 'MATERIALIZED', 'Materialized',
+               c.default_kind = 'EPHEMERAL', 'Ephemeral', 'Unknown') AS GenerationKind,
+       nullIf(c.default_expression, '') AS GenerationExpression,
+       c.default_kind IN ('', 'DEFAULT', 'EPHEMERAL') AS IsInsertable,
+       c.default_kind IN ('', 'DEFAULT') AND NOT c.is_in_sorting_key AND NOT c.is_in_partition_key
+           AND NOT c.is_in_primary_key AS IsUpdatable,
+       if(c.is_in_primary_key, false, NULL) AS IsPrimaryKeyUnique,
+       (startsWith(c.type, 'Nullable(') OR startsWith(c.type, 'LowCardinality(Nullable(')) AS IsNull,
        c.is_in_primary_key AS IsPrimaryKey,
        FALSE AS IsForeignKey,
        row_number() OVER (PARTITION BY t.name ORDER BY c.position) AS RowNumber

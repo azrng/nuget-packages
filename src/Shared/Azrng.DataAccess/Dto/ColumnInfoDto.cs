@@ -35,6 +35,21 @@
         /// </summary>
         public bool IsIdentity { get; set; }
 
+        /// <summary>列值生成方式。未提供元数据时为 Unknown。</summary>
+        public ColumnGenerationKind GenerationKind { get; set; }
+
+        /// <summary>数据库报告的生成表达式或默认值，可能为空，不能直接作为可执行脚本。</summary>
+        public string? GenerationExpression { get; set; }
+
+        /// <summary>普通 INSERT 能否显式指定值，未知时为空，不含覆盖系统值等特例。</summary>
+        public bool? IsInsertable { get; set; }
+
+        /// <summary>普通更新能否显式赋值，未知时为空，不代表当前用户权限。</summary>
+        public bool? IsUpdatable { get; set; }
+
+        /// <summary>所在主键整体是否保证唯一，非主键或未知时为空，不表示组合键的单列唯一。</summary>
+        public bool? IsPrimaryKeyUnique { get; set; }
+
         /// <summary>
         /// 列备注
         /// </summary>

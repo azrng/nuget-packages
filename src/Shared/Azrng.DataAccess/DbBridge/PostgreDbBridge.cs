@@ -76,6 +76,11 @@ ORDER BY a.relname;"
        col.ColumnType,
        col.ColumnDefault,
        col.IsIdentity,
+       CASE WHEN colInfo.IsVirtual THEN 'Virtual' ELSE col.GenerationKind END AS GenerationKind,
+       col.GenerationExpression,
+       col.Writable AS IsInsertable,
+       col.Writable AS IsUpdatable,
+       CASE WHEN colInfo.IsPrimaryKey THEN TRUE END AS IsPrimaryKeyUnique,
        colInfo.ColumnComment,
        colInfo.IsNull,
        colInfo.IsPrimaryKey,
@@ -84,7 +89,7 @@ ORDER BY a.relname;"
                SELECT 1
                FROM pg_constraint
                WHERE conrelid = colInfo.attrelid
-                 AND conkey[1] = colInfo.attnum
+                 AND colInfo.attnum = ANY (conkey)
                  AND contype = 'f') THEN TRUE
            ELSE FALSE
            END AS IsForeignKey
@@ -101,7 +106,14 @@ FROM (
            ordinal_position AS Sort,
            data_type AS ColumnType,
            column_default AS ColumnDefault,
-           CASE WHEN column_default LIKE '%nextval%' THEN TRUE ELSE FALSE END AS IsIdentity
+           (is_identity = 'YES' OR COALESCE(column_default LIKE 'nextval(%', FALSE)) AS IsIdentity,
+           CASE WHEN identity_generation = 'ALWAYS' THEN 'IdentityAlways'
+                WHEN identity_generation = 'BY DEFAULT' THEN 'IdentityByDefault'
+                WHEN is_generated = 'ALWAYS' THEN 'Stored'
+                WHEN column_default LIKE 'nextval(%' THEN 'Sequence'
+                WHEN column_default IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
+           COALESCE(generation_expression, column_default) AS GenerationExpression,
+           is_generated = 'NEVER' AND identity_generation IS DISTINCT FROM 'ALWAYS' AS Writable
     FROM information_schema.columns
     WHERE table_name = @table_name
       AND table_schema = @schema_name
@@ -110,6 +122,7 @@ INNER JOIN (
     SELECT DISTINCT col_description(a.attrelid, a.attnum) AS ColumnComment,
            a.attname AS name,
            NOT a.attnotnull AS IsNull,
+           to_jsonb(a)->>'attgenerated' = 'v' AS IsVirtual,
            CASE
                WHEN (
                    SELECT COUNT(*)
@@ -138,6 +151,11 @@ ORDER BY RowNumber;"
        col.ColumnType,
        col.ColumnDefault,
        col.IsIdentity,
+       CASE WHEN colInfo.IsVirtual THEN 'Virtual' ELSE col.GenerationKind END AS GenerationKind,
+       col.GenerationExpression,
+       col.Writable AS IsInsertable,
+       col.Writable AS IsUpdatable,
+       CASE WHEN colInfo.IsPrimaryKey THEN TRUE END AS IsPrimaryKeyUnique,
        colInfo.ColumnComment,
        colInfo.IsNull,
        colInfo.IsPrimaryKey,
@@ -164,7 +182,14 @@ FROM (
            ordinal_position AS Sort,
            data_type AS ColumnType,
            column_default AS ColumnDefault,
-           CASE WHEN column_default LIKE '%nextval%' THEN TRUE ELSE FALSE END AS IsIdentity
+           (is_identity = 'YES' OR COALESCE(column_default LIKE 'nextval(%', FALSE)) AS IsIdentity,
+           CASE WHEN identity_generation = 'ALWAYS' THEN 'IdentityAlways'
+                WHEN identity_generation = 'BY DEFAULT' THEN 'IdentityByDefault'
+                WHEN is_generated = 'ALWAYS' THEN 'Stored'
+                WHEN column_default LIKE 'nextval(%' THEN 'Sequence'
+                WHEN column_default IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
+           COALESCE(generation_expression, column_default) AS GenerationExpression,
+           is_generated = 'NEVER' AND identity_generation IS DISTINCT FROM 'ALWAYS' AS Writable
     FROM information_schema.columns
     WHERE table_schema = @schema_name
 ) col
@@ -173,6 +198,7 @@ INNER JOIN (
            col_description(a.attrelid, a.attnum) AS ColumnComment,
            a.attname AS name,
            NOT a.attnotnull AS IsNull,
+           to_jsonb(a)->>'attgenerated' = 'v' AS IsVirtual,
            CASE
                WHEN (
                    SELECT COUNT(*)

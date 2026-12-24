@@ -6,10 +6,10 @@
 
 ```bash
 # Package Manager
-Install-Package Azrng.DataAccess -Version 1.0.0-beta7
+Install-Package Azrng.DataAccess -Version 1.1.0-beta1
 
 # .NET CLI
-dotnet add package Azrng.DataAccess --version 1.0.0-beta7
+dotnet add package Azrng.DataAccess --version 1.1.0-beta1
 ```
 
 ## 快速开始
@@ -44,7 +44,32 @@ var count = await dbHelper.ExecuteAsync("UPDATE Users SET Active = @Active WHERE
 
 使用新重载时须显式传入前面的参数，无 SQL 参数时传 `null`。直接实现 `IDbHelper` 的第三方类需要实现新重载，否则调用新重载会抛出 `NotSupportedException`。
 
-本地集成测试从环境变量 `AZRNG_DATAACCESS_PG_CONN` 读取 PostgreSQL 测试连接串，未设置时跳过真实数据库用例。
+### 读取元数据
+
+下例沿用前文创建的桥接和取消令牌。MySQL、ClickHouse 的 `schemaName` 传库名，PostgreSQL 传当前库中的架构名。
+
+```csharp
+var capabilities = bridge.GetCapabilities();
+var columns = await bridge.GetColumnListAsync(schemaName, tableName, token);
+var writable = columns.Where(c => c.IsInsertable == true).ToArray();
+var ddl = await bridge.GetTableDdlAsync(schemaName, tableName, token);
+var estimate = await bridge.GetTableRowEstimateAsync(schemaName, tableName, token);
+```
+
+| 字段 | 使用规则 |
+|---|---|
+| GenerationKind、GenerationExpression | 生成方式和数据库返回的表达式或默认值。无需构造的表达式可为空，内容仅用于展示。 |
+| IsInsertable、IsUpdatable | 普通命令可否显式赋值，未知为 null。还需确认引擎、表类型、权限和设置。允许赋值的自增、序列、BY DEFAULT 标识列一般仍建议省略。 |
+| IsPrimaryKeyUnique | 仅针对主键整体，复合主键成员不能单独推导唯一性。非主键或未知时为空。 |
+| GetCapabilities() | 返回方言的外键、注释修改、多语句事务和主键唯一性能力。未知为 null。MySQL 以 InnoDB 为前提，DDL 可能隐式提交。ClickHouse 不提供常规外键、多表批次回滚和主键唯一保证。 |
+
+MySQL 虚拟和存储生成列、PostgreSQL 计算列及 ALWAYS 标识列、ClickHouse 的 ALIAS 与 MATERIALIZED 列不允许普通显式赋值。ClickHouse EPHEMERAL 可作为输入，不作为普通持久列读取。遇到 `Unknown` 时先核对元数据。
+
+表不存在或目录不可见时，表定义与行数估算返回 null。其他数据库未支持这两项查询时抛出 `NotSupportedException`。MySQL、ClickHouse 返回原生定义。PostgreSQL 返回重建的列和主键，`IsNative` 为 false，缺失项见 `Limitations`。表定义和表达式可能包含敏感信息，请勿记录到日志，也不可直接当作备份。估算只读系统目录，`RowCount` 为非负 64 位整数，未知或超限为空，`Source` 表示来源，`IsExact` 为 false，不保证反映最新写入。
+
+旧元数据方法仍可调用。内置桥接支持执行前和执行中取消。第三方直接实现 `IBasicDbBridge` 且未实现新重载时，新查询会抛出 `NotSupportedException`。使用 `GetColumnListAsync(schemaName, cancellationToken: token)` 等明确参数，避免 `default` 字面量与表名重载产生歧义。
+
+**集成测试**　从进程环境变量 `AZRNG_DATAACCESS_PG_CONN`、`AZRNG_DATAACCESS_MYSQL_CONN`、`AZRNG_DATAACCESS_CH_CONN` 读取专用测试库连接串，缺少配置时跳过对应测试。使用可建删临时测试表的独立实例，PostgreSQL 使用 public，MySQL 需指定库，ClickHouse 使用 default 和 HTTP 端口，用户名键为 Username。设置后在仓库根目录运行 `dotnet test test/Azrng.DataAccess.Test`。
 
 ### 连接、会话和结果行数
 
@@ -220,14 +245,11 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 
 ## 当前版本
 
-### 1.0.0-beta7
+### 1.1.0-beta1
 
-- `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。
-- 上述两个方法及 `QueryAsync<T>`、`GetSplitPageDataAsync<T>` 支持取消令牌，保留原有签名。
-- 新增 `OpenSessionAsync`，可在同一连接上执行多条命令并管理事务。
-- 新增 `QueryArrayLimitedAsync`，按数据行数限制结果并返回 `WasTruncated`。
-- 连接测试支持取消，数据源配置新增 `ConnectTimeout`。
-- `QueryScalarAsync<T>`、`QueryFirstAsync<T>`、`QueryFirstOrDefaultAsync<T>` 和 `GetDataCountAsync` 新增命令超时与取消重载。
+- 为原有 22 个元数据查询增加可取消重载，保留旧签名。
+- MySQL、PostgreSQL、ClickHouse 补充列生成方式、表达式、可写性和主键整体唯一性，提供表定义、行数估算和方言能力。
+- 修复 ClickHouse 配置中的非默认用户名、枚举列长度解析和嵌套可空性判断，补充库列表查询。
 
 [完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.DataAccess/CHANGELOG.md)
 

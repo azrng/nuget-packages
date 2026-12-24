@@ -1,5 +1,11 @@
 # Azrng.DataAccess 变更记录
 
+### 1.1.0-beta1
+
+- 为原有 22 个元数据查询增加可取消重载，保留旧签名。
+- MySQL、PostgreSQL、ClickHouse 补充列生成方式、表达式、可写性和主键整体唯一性，提供表定义、行数估算和方言能力。
+- 修复 ClickHouse 配置中的非默认用户名、枚举列长度解析和嵌套可空性判断，补充库列表查询。
+
 ### 1.0.0-beta7
 
 - `ExecuteAsync` 和 `QueryArrayAsync` 新增命令超时重载。

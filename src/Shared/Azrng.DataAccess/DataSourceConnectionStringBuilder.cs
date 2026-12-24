@@ -185,7 +185,7 @@ namespace Azrng.DataAccess
                 ["Host"] = dataSourceConfig.Host,
                 ["Port"] = dataSourceConfig.Port,
                 ["Database"] = dataSourceConfig.DbName,
-                ["User"] = dataSourceConfig.User,
+                ["Username"] = dataSourceConfig.User,
                 ["Password"] = dataSourceConfig.Password,
                 ["Compress"] = true,
                 ["CheckCompressedHash"] = false,
