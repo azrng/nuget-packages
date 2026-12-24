@@ -6,13 +6,13 @@
 
 ```bash
 # Package Manager
-Install-Package Azrng.DataAccess -Version 1.1.0-beta1
+Install-Package Azrng.DataAccess -Version 1.1.0-beta2
 
 # .NET CLI
-dotnet add package Azrng.DataAccess --version 1.1.0-beta1
+dotnet add package Azrng.DataAccess --version 1.1.0-beta2
 ```
 
-**升级提示**　1.1.0-beta1 仍在本地联调。依赖版本已统一到 Azrng.Core 2.1.0，请将消费端及所有引用 DatabaseType 的程序集一起重新编译。1.15.8 的 ClickHouse 枚举值为 6，2.1.0 中 6 表示 Kdbndp，ClickHouse 为 13。旧程序可能内嵌旧数值。仅替换 DLL 会导致工厂无法识别。已有数字配置请按来源版本和数据库类型确认后迁移，不能无条件将所有 6 替换成 13。
+**升级提示**　从 1.1.0-beta2 起，依赖版本已统一到 Azrng.Core 2.1.0，请将消费端及所有引用 DatabaseType 的程序集一起重新编译。1.15.8 的 ClickHouse 枚举值为 6，2.1.0 中 6 表示 Kdbndp，ClickHouse 为 13。旧程序可能内嵌旧数值。仅替换 DLL 会导致工厂无法识别。已有数字配置请按来源版本和数据库类型确认后迁移，不能无条件将所有 6 替换成 13。
 
 ## 快速开始
 
@@ -267,14 +267,10 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 
 ## 当前版本
 
-### 1.1.0-beta1
+### 1.1.0-beta2
 
 - 对齐 Azrng.Core 2.1.0，旧版数字枚举需要按来源迁移并重编译消费端，详见 README。
 - 表清单补充估算，列补充原生类型与单列唯一性。完善三库视图、索引和 MySQL 列定义，支持 PostgreSQL 架构所有者、表权限、跨架构复合外键及例程重载。
-
-- 为原有 22 个元数据查询增加可取消重载，保留旧签名。
-- MySQL、PostgreSQL、ClickHouse 补充列生成方式、表达式、可写性和主键整体唯一性，提供表定义、行数估算和方言能力。
-- 修复 ClickHouse 配置中的非默认用户名、枚举列长度解析和嵌套可空性判断，补充库列表查询。
 
 [完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/Azrng.DataAccess/CHANGELOG.md)
 
