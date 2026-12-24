@@ -74,5 +74,26 @@
         /// 排序值
         /// </summary>
         public int RowNumber { get; set; }
+
+        /// <summary>数据库原生类型，含数据库提供的长度、精度、修饰符等。</summary>
+        public string NativeType { get; set; } = string.Empty;
+
+        /// <summary>是否有覆盖所有行的单列唯一键或主键，空值语义仍取决于数据库。未判断时为空。</summary>
+        public bool? IsUnique { get; set; }
+
+        /// <summary>MySQL 原始附加属性。</summary>
+        public string? Extra { get; set; }
+
+        /// <summary>MySQL 列字符集名称。</summary>
+        public string? CharacterSetName { get; set; }
+
+        /// <summary>MySQL 列排序规则。</summary>
+        public string? CollationName { get; set; }
+
+        /// <summary>MySQL COLUMN_DEFAULT 原始值，数据库返回空时保留空。</summary>
+        public string? RawDefault { get; set; }
+
+        /// <summary>MySQL GENERATION_EXPRESSION 原始值，不混入普通默认值。</summary>
+        public string? ComputedExpression { get; set; }
     }
 }

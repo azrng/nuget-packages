@@ -262,6 +262,10 @@ namespace Azrng.DataAccess
         Task<TableTimestampDto?> GetTableTimestampAsync(string schemaName, string tableName, CancellationToken cancellationToken)
             => throw new NotSupportedException("当前桥接未提供可取消的元数据查询。");
 
+        /// <summary>查询 PostgreSQL 指定架构下同名例程的全部重载。聚合仅返回签名，其余包含定义。未实现时抛出 NotSupportedException。</summary>
+        Task<List<RoutineModel>> GetSchemaRoutineOverloadsAsync(string schemaName, string routineName, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("当前桥接未提供例程重载详情。");
+
         /// <summary>返回方言能力说明，不访问数据库，未知能力为空。</summary>
         DatabaseCapabilities GetCapabilities() => new(null, null, null, null, "当前桥接未声明能力。");
 

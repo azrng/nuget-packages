@@ -23,200 +23,33 @@ ORDER BY datname;"
                     SystemOperatorConst.SchemaName,
                     @"SELECT schema_name
 FROM information_schema.schemata
-WHERE schema_name NOT LIKE 'pg_%'
+WHERE schema_name !~ '^pg_'
   AND schema_name <> 'information_schema';"
                 },
                 {
                     SystemOperatorConst.SchemaInfo,
                     @"SELECT n.nspname AS SchemaName,
-       d.description AS SchemaComment
+       pg_get_userbyid(n.nspowner) AS SchemaOwner,
+       obj_description(n.oid, 'pg_namespace') AS SchemaComment
 FROM pg_namespace n
-LEFT JOIN pg_description d ON n.oid = d.objoid AND d.objsubid = 0
-WHERE n.nspname NOT LIKE 'pg_%'
-  AND n.nspname <> 'information_schema';"
+WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+  AND has_schema_privilege(n.oid, 'USAGE');"
                 },
                 {
                     SystemOperatorConst.SchemaTableName,
-                    @"SELECT n.nspname AS SchemaName,
-       a.relname AS TableName
-FROM pg_class a
-INNER JOIN pg_namespace n ON a.relnamespace = n.oid
-WHERE a.relkind = 'r'
-ORDER BY a.relname;"
+                    @"SELECT n.nspname AS SchemaName, t.relname AS TableName,
+       has_table_privilege(t.oid,'INSERT') AS CanInsert
+FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+WHERE t.relkind IN ('r','p') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+  AND has_schema_privilege(n.oid,'USAGE')
+  AND (has_table_privilege(t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(t.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+ORDER BY n.nspname, t.relname;"
                 },
-                {
-                    SystemOperatorConst.SchemaTableInfoList,
-                    @"SELECT a.oid AS TableId,
-       a.relname AS TableName,
-       b.description AS TableComment
-FROM pg_class a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
-WHERE a.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = @schema_name)
-  AND a.relkind = 'r'
-ORDER BY a.relname;"
-                },
-                {
-                    SystemOperatorConst.SchemaTableInfo,
-                    @"SELECT a.oid AS TableId,
-       a.relname AS TableName,
-       b.description AS TableComment
-FROM pg_class a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
-WHERE a.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = @schema_name)
-  AND a.relkind = 'r'
-  AND a.relname = @table_name
-ORDER BY a.relname;"
-                },
-                {
-                    SystemOperatorConst.TableColumn,
-                    @"SELECT DISTINCT @table_name AS TableName,
-       col.ColumnName,
-       col.ColumnLength,
-       col.Sort AS RowNumber,
-       col.ColumnType,
-       col.ColumnDefault,
-       col.IsIdentity,
-       CASE WHEN colInfo.IsVirtual THEN 'Virtual' ELSE col.GenerationKind END AS GenerationKind,
-       col.GenerationExpression,
-       col.Writable AS IsInsertable,
-       col.Writable AS IsUpdatable,
-       CASE WHEN colInfo.IsPrimaryKey THEN TRUE END AS IsPrimaryKeyUnique,
-       colInfo.ColumnComment,
-       colInfo.IsNull,
-       colInfo.IsPrimaryKey,
-       CASE
-           WHEN EXISTS (
-               SELECT 1
-               FROM pg_constraint
-               WHERE conrelid = colInfo.attrelid
-                 AND colInfo.attnum = ANY (conkey)
-                 AND contype = 'f') THEN TRUE
-           ELSE FALSE
-           END AS IsForeignKey
-FROM (
-    SELECT column_name AS ColumnName,
-           CASE
-               WHEN numeric_precision IS NOT NULL THEN
-                   CASE WHEN numeric_scale <= 0 THEN CAST(numeric_precision AS text)
-                        ELSE concat_ws(',', numeric_precision, numeric_scale) END
-               WHEN datetime_precision IS NOT NULL THEN CAST(datetime_precision AS text)
-               WHEN interval_precision IS NOT NULL THEN CAST(datetime_precision AS text)
-               ELSE CAST(character_maximum_length AS text)
-               END AS ColumnLength,
-           ordinal_position AS Sort,
-           data_type AS ColumnType,
-           column_default AS ColumnDefault,
-           (is_identity = 'YES' OR COALESCE(column_default LIKE 'nextval(%', FALSE)) AS IsIdentity,
-           CASE WHEN identity_generation = 'ALWAYS' THEN 'IdentityAlways'
-                WHEN identity_generation = 'BY DEFAULT' THEN 'IdentityByDefault'
-                WHEN is_generated = 'ALWAYS' THEN 'Stored'
-                WHEN column_default LIKE 'nextval(%' THEN 'Sequence'
-                WHEN column_default IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
-           COALESCE(generation_expression, column_default) AS GenerationExpression,
-           is_generated = 'NEVER' AND identity_generation IS DISTINCT FROM 'ALWAYS' AS Writable
-    FROM information_schema.columns
-    WHERE table_name = @table_name
-      AND table_schema = @schema_name
-) col
-INNER JOIN (
-    SELECT DISTINCT col_description(a.attrelid, a.attnum) AS ColumnComment,
-           a.attname AS name,
-           NOT a.attnotnull AS IsNull,
-           to_jsonb(a)->>'attgenerated' = 'v' AS IsVirtual,
-           CASE
-               WHEN (
-                   SELECT COUNT(*)
-                   FROM pg_constraint
-                   WHERE conrelid = a.attrelid
-                     AND a.attnum = ANY (conkey)
-                     AND contype = 'p') > 0 THEN TRUE
-               ELSE FALSE
-               END AS IsPrimaryKey,
-           a.attrelid,
-           a.attnum
-    FROM pg_class c
-    JOIN pg_attribute a ON a.attrelid = c.oid
-    WHERE c.relname = @table_name
-      AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = @schema_name)
-      AND a.attnum > 0
-) colInfo ON colInfo.name = col.ColumnName
-ORDER BY RowNumber;"
-                },
-                {
-                    SystemOperatorConst.SchemaColumn,
-                    @"SELECT DISTINCT col.TableName,
-       col.ColumnName,
-       col.ColumnLength,
-       col.Sort AS RowNumber,
-       col.ColumnType,
-       col.ColumnDefault,
-       col.IsIdentity,
-       CASE WHEN colInfo.IsVirtual THEN 'Virtual' ELSE col.GenerationKind END AS GenerationKind,
-       col.GenerationExpression,
-       col.Writable AS IsInsertable,
-       col.Writable AS IsUpdatable,
-       CASE WHEN colInfo.IsPrimaryKey THEN TRUE END AS IsPrimaryKeyUnique,
-       colInfo.ColumnComment,
-       colInfo.IsNull,
-       colInfo.IsPrimaryKey,
-       CASE
-           WHEN EXISTS (
-               SELECT 1
-               FROM pg_constraint pc
-               WHERE pc.conrelid = colInfo.attrelid
-                 AND colInfo.attnum = ANY (pc.conkey)
-                 AND pc.contype = 'f') THEN TRUE
-           ELSE FALSE
-           END AS IsForeignKey
-FROM (
-    SELECT table_name AS TableName,
-           column_name AS ColumnName,
-           CASE
-               WHEN numeric_precision IS NOT NULL THEN
-                   CASE WHEN numeric_scale <= 0 THEN CAST(numeric_precision AS text)
-                        ELSE concat_ws(',', numeric_precision, numeric_scale) END
-               WHEN datetime_precision IS NOT NULL THEN CAST(datetime_precision AS text)
-               WHEN interval_precision IS NOT NULL THEN CAST(datetime_precision AS text)
-               ELSE CAST(character_maximum_length AS text)
-               END AS ColumnLength,
-           ordinal_position AS Sort,
-           data_type AS ColumnType,
-           column_default AS ColumnDefault,
-           (is_identity = 'YES' OR COALESCE(column_default LIKE 'nextval(%', FALSE)) AS IsIdentity,
-           CASE WHEN identity_generation = 'ALWAYS' THEN 'IdentityAlways'
-                WHEN identity_generation = 'BY DEFAULT' THEN 'IdentityByDefault'
-                WHEN is_generated = 'ALWAYS' THEN 'Stored'
-                WHEN column_default LIKE 'nextval(%' THEN 'Sequence'
-                WHEN column_default IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
-           COALESCE(generation_expression, column_default) AS GenerationExpression,
-           is_generated = 'NEVER' AND identity_generation IS DISTINCT FROM 'ALWAYS' AS Writable
-    FROM information_schema.columns
-    WHERE table_schema = @schema_name
-) col
-INNER JOIN (
-    SELECT DISTINCT c.relname AS TableName,
-           col_description(a.attrelid, a.attnum) AS ColumnComment,
-           a.attname AS name,
-           NOT a.attnotnull AS IsNull,
-           to_jsonb(a)->>'attgenerated' = 'v' AS IsVirtual,
-           CASE
-               WHEN (
-                   SELECT COUNT(*)
-                   FROM pg_constraint
-                   WHERE conrelid = a.attrelid
-                     AND a.attnum = ANY (conkey)
-                     AND contype = 'p') > 0 THEN TRUE
-               ELSE FALSE
-               END AS IsPrimaryKey,
-           a.attrelid,
-           a.attnum
-    FROM pg_class c
-    JOIN pg_attribute a ON a.attrelid = c.oid
-    WHERE c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = @schema_name)
-      AND a.attnum > 0
-) colInfo ON colInfo.name = col.ColumnName AND colInfo.TableName = col.TableName
-ORDER BY col.TableName, RowNumber;"
-                },
+                { SystemOperatorConst.SchemaTableInfoList, TableQuery },
+                { SystemOperatorConst.SchemaTableInfo, TableQuery + " AND t.relname = @table_name" },
+                { SystemOperatorConst.TableColumn, ColumnQuery + " AND t.relname = @table_name ORDER BY a.attnum" },
+                { SystemOperatorConst.SchemaColumn, ColumnQuery + " ORDER BY t.relname, a.attnum" },
                 {
                     SystemOperatorConst.TablePrimary,
                     @"SELECT tc.table_name AS TableName,
@@ -242,47 +75,8 @@ JOIN information_schema.key_column_usage kcu
 WHERE tc.constraint_type = 'PRIMARY KEY'
   AND tc.table_schema = @schema_name;"
                 },
-                {
-                    SystemOperatorConst.TableForeign,
-                    @"SELECT tc.table_name AS TableName,
-       kcu.column_name AS ColumnName,
-       tc.constraint_name AS ColumnConstraintName,
-       ccu.table_schema AS ForeignSchemaName,
-       ccu.table_name AS ForeignTableName,
-       ccu.column_name AS ForeignColumnName
-FROM information_schema.table_constraints tc
-JOIN information_schema.key_column_usage kcu
-  ON tc.constraint_name = kcu.constraint_name
- AND tc.table_schema = kcu.table_schema
- AND tc.constraint_schema = kcu.constraint_schema
-JOIN information_schema.constraint_column_usage ccu
-  ON ccu.constraint_name = tc.constraint_name
- AND ccu.table_schema = tc.table_schema
- AND ccu.constraint_schema = tc.constraint_schema
-WHERE tc.constraint_type = 'FOREIGN KEY'
-  AND tc.table_schema = @schema_name
-  AND tc.table_name = @table_name;"
-                },
-                {
-                    SystemOperatorConst.SchemaForeign,
-                    @"SELECT tc.table_name AS TableName,
-       kcu.column_name AS ColumnName,
-       tc.constraint_name AS ColumnConstraintName,
-       ccu.table_schema AS ForeignSchemaName,
-       ccu.table_name AS ForeignTableName,
-       ccu.column_name AS ForeignColumnName
-FROM information_schema.table_constraints tc
-JOIN information_schema.key_column_usage kcu
-  ON tc.constraint_name = kcu.constraint_name
- AND tc.table_schema = kcu.table_schema
- AND tc.constraint_schema = kcu.constraint_schema
-JOIN information_schema.constraint_column_usage ccu
-  ON ccu.constraint_name = tc.constraint_name
- AND ccu.table_schema = tc.table_schema
- AND ccu.constraint_schema = tc.constraint_schema
-WHERE tc.constraint_type = 'FOREIGN KEY'
-  AND tc.table_schema = @schema_name;"
-                },
+                { SystemOperatorConst.TableForeign, ForeignQuery + " AND t.relname = @table_name ORDER BY k.conname, pos.i" },
+                { SystemOperatorConst.SchemaForeign, ForeignQuery + " ORDER BY t.relname, k.conname, pos.i" },
                 {
                     SystemOperatorConst.TableIndex,
                     @"SELECT e.relname AS TableName,
@@ -330,40 +124,21 @@ WHERE a.schemaname = e.schemaname
   AND a.indexname = e.indexrelname
   AND e.schemaname = @schema_name;"
                 },
-                {
-                    SystemOperatorConst.DbView,
-                    @"SELECT b.description AS ViewDescription,
-       c.viewname AS ViewName,
-       c.viewowner AS ViewOwner,
-       c.definition AS ViewDefinition
-FROM pg_class a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
-INNER JOIN pg_views c ON a.relname = c.viewname
-INNER JOIN pg_namespace d ON a.relnamespace = d.oid
-WHERE c.schemaname NOT IN ('pg_catalog', 'information_schema');"
-                },
-                {
-                    SystemOperatorConst.SchemaView,
-                    @"SELECT b.description AS ViewDescription,
-       c.viewname AS ViewName,
-       c.viewowner AS ViewOwner,
-       c.definition AS ViewDefinition
-FROM pg_class a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
-INNER JOIN pg_views c ON a.relname = c.viewname AND c.schemaname = @schema_name
-INNER JOIN pg_namespace d ON a.relnamespace = d.oid AND d.nspname = @schema_name;"
-                },
+                { SystemOperatorConst.DbView, ViewQuery + " AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'" },
+                { SystemOperatorConst.SchemaView, ViewQuery + " AND n.nspname = @schema_name" },
+                { SystemOperatorConst.SchemaRoutine, RoutineQuery + " ORDER BY p.proname, p.oid" },
+                { SystemOperatorConst.RoutineOverloads, RoutineDefinitionQuery },
                 {
                     SystemOperatorConst.SchemaProc,
                     @"SELECT proname AS ProcName,
        COALESCE(pg_get_function_arguments(a.oid), '') AS InputParam,
        COALESCE(pg_get_function_result(a.oid), '') AS OutputParam,
-       pg_get_functiondef(a.oid) AS ProcDefinition,
-       b.description AS ProcDescription
+       CASE WHEN a.prokind = 'a' THEN format('AGGREGATE %I(%s)', a.proname, pg_get_function_arguments(a.oid))
+            ELSE pg_get_functiondef(a.oid) END AS ProcDefinition,
+       obj_description(a.oid, 'pg_proc') AS ProcDescription
 FROM pg_proc a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
 INNER JOIN pg_namespace d ON a.pronamespace = d.oid AND d.nspname = @schema_name
-WHERE a.proname NOT IN ('median');"
+WHERE a.proname !~ '^pg_';"
                 },
                 {
                     SystemOperatorConst.DbProc,
@@ -371,14 +146,100 @@ WHERE a.proname NOT IN ('median');"
        a.proname AS ProcName,
        COALESCE(pg_get_function_arguments(a.oid), '') AS InputParam,
        COALESCE(pg_get_function_result(a.oid), '') AS OutputParam,
-       b.description AS ProcDescription,
-       pg_get_functiondef(a.oid) AS ProcDefinition
+       obj_description(a.oid, 'pg_proc') AS ProcDescription,
+       CASE WHEN a.prokind = 'a' THEN format('AGGREGATE %I(%s)', a.proname, pg_get_function_arguments(a.oid))
+            ELSE pg_get_functiondef(a.oid) END AS ProcDefinition
 FROM pg_proc a
-LEFT JOIN pg_description b ON b.objsubid = 0 AND a.oid = b.objoid
 INNER JOIN pg_namespace n ON n.oid = a.pronamespace
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema');"
                 }
             };
+
+        private const string TableQuery = """
+            SELECT t.oid AS TableId, t.relname AS TableName, obj_description(t.oid, 'pg_class') AS TableComment,
+                   CASE WHEN t.reltuples >= 0 AND t.reltuples::numeric <= 9223372036854775807
+                        THEN t.reltuples::bigint END AS RowEstimate,
+                   has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(t.oid, 'INSERT') AS CanInsert
+            FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = @schema_name AND t.relkind IN ('r','p')
+            """;
+
+        // 物化视图不在 information_schema.columns 中，保留列目录里的类型和顺序。
+        private const string ColumnQuery = """
+            SELECT t.relname AS TableName, a.attname AS ColumnName, a.attnum AS RowNumber,
+                   format_type(a.atttypid,a.atttypmod) AS NativeType,
+                   coalesce(c.data_type,format_type(a.atttypid,a.atttypmod)) AS ColumnType,
+                   CASE WHEN c.numeric_precision IS NOT NULL THEN
+                          CASE WHEN c.numeric_scale <= 0 THEN c.numeric_precision::text
+                               ELSE concat_ws(',',c.numeric_precision,c.numeric_scale) END
+                        ELSE coalesce(c.datetime_precision,c.interval_precision,c.character_maximum_length)::text
+                   END AS ColumnLength,
+                   c.column_default AS ColumnDefault,
+                   (a.attidentity <> '' OR coalesce(c.column_default LIKE 'nextval(%', false)) AS IsIdentity,
+                   CASE WHEN a.attidentity = 'a' THEN 'IdentityAlways'
+                        WHEN a.attidentity = 'd' THEN 'IdentityByDefault'
+                        WHEN a.attgenerated = 'v' THEN 'Virtual'
+                        WHEN a.attgenerated = 's' THEN 'Stored'
+                        WHEN c.column_default LIKE 'nextval(%' THEN 'Sequence'
+                        WHEN c.column_default IS NOT NULL THEN 'Default' ELSE 'None' END AS GenerationKind,
+                   coalesce(c.generation_expression,c.column_default) AS GenerationExpression,
+                   t.relkind <> 'm' AND a.attgenerated = '' AND a.attidentity <> 'a' AS IsInsertable,
+                   t.relkind <> 'm' AND a.attgenerated = '' AND a.attidentity <> 'a' AS IsUpdatable,
+                   col_description(t.oid,a.attnum) AS ColumnComment, NOT a.attnotnull AS IsNull,
+                   coalesce(pk.present,false) AS IsPrimaryKey, pk.present AS IsPrimaryKeyUnique,
+                   EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=t.oid AND i.indisunique AND i.indisvalid
+                           AND i.indpred IS NULL AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum) AS IsUnique,
+                   EXISTS (SELECT 1 FROM pg_constraint fk WHERE fk.conrelid=t.oid
+                           AND fk.contype='f' AND a.attnum=ANY(fk.conkey)) AS IsForeignKey
+            FROM pg_class t
+            JOIN pg_namespace n ON n.oid=t.relnamespace
+            JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped
+            LEFT JOIN information_schema.columns c
+              ON c.table_schema=n.nspname AND c.table_name=t.relname AND c.column_name=a.attname
+            LEFT JOIN LATERAL (SELECT true AS present FROM pg_constraint k
+                               WHERE k.conrelid=t.oid AND k.contype='p' AND a.attnum=ANY(k.conkey)) pk ON true
+            WHERE n.nspname=@schema_name
+              AND (c.column_name IS NOT NULL OR (t.relkind='m' AND has_table_privilege(t.oid,'SELECT')))
+            """;
+
+        // 通过约束 OID 和相同的数组位置成对取列，防止同名外键及多列外键相互串行。
+        private const string ForeignQuery = """
+            SELECT t.relname AS TableName, a.attname AS ColumnName, k.conname AS ColumnConstraintName,
+                   pn.nspname AS ForeignSchemaName, p.relname AS ForeignTableName, pa.attname AS ForeignColumnName
+            FROM pg_constraint k
+            JOIN pg_class t ON t.oid=k.conrelid
+            JOIN pg_namespace n ON n.oid=t.relnamespace
+            JOIN pg_class p ON p.oid=k.confrelid
+            JOIN pg_namespace pn ON pn.oid=p.relnamespace
+            CROSS JOIN LATERAL generate_subscripts(k.conkey,1) pos(i)
+            JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.conkey[pos.i]
+            JOIN pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=k.confkey[pos.i]
+            WHERE k.contype='f' AND n.nspname=@schema_name
+            """;
+
+        private const string ViewQuery = """
+            SELECT t.relname AS ViewName, pg_get_userbyid(t.relowner) AS ViewOwner, t.relkind='m' AS IsMaterialized,
+                   obj_description(t.oid,'pg_class') AS ViewDescription, pg_get_viewdef(t.oid,true) AS ViewDefinition
+            FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+            WHERE t.relkind IN ('v','m')
+            """;
+
+        // 只在请求某个名称时反编译定义，聚合例程不支持 pg_get_functiondef。
+        private const string RoutineQuery = """
+            SELECT n.nspname AS SchemaName, p.proname AS RoutineName,
+                   CASE p.prokind WHEN 'a' THEN 'AGGREGATE' WHEN 'p' THEN 'PROCEDURE'
+                        WHEN 'w' THEN 'WINDOW' ELSE 'FUNCTION' END AS RoutineType,
+                   pg_get_function_arguments(p.oid) AS InputParam, pg_get_function_result(p.oid) AS OutputParam,
+                   obj_description(p.oid,'pg_proc') AS RoutineDescription, p.oid
+            FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname=@schema_name AND p.proname !~ '^pg_'
+            """;
+
+        private const string RoutineDefinitionQuery = """
+            SELECT r.*, CASE WHEN r.RoutineType='AGGREGATE' THEN format('AGGREGATE %I.%I(%s)',r.SchemaName,r.RoutineName,r.InputParam)
+                             ELSE pg_get_functiondef(r.oid) END AS RoutineDefinition
+            FROM (
+            """ + RoutineQuery + " AND p.proname=@routine_name) r ORDER BY r.oid";
 
         public override DatabaseType DatabaseType => DatabaseType.PostgresSql;
 

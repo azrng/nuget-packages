@@ -21,5 +21,8 @@
         /// 视图描述
         /// </summary>
         public string ViewDescription { get; set; } = string.Empty;
+
+        /// <summary>是否为物化视图。</summary>
+        public bool IsMaterialized { get; set; }
     }
 }

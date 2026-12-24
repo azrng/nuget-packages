@@ -213,8 +213,8 @@ namespace Azrng.DataAccess.DbBridge
         {
             cancellationToken.ThrowIfCancellationRequested();
             var views = await GetSchemaViewListAsync(schemaName, cancellationToken);
-            return views.FirstOrDefault(view =>
-                string.Equals(view.ViewName, viewName, StringComparison.OrdinalIgnoreCase));
+            return views.FirstOrDefault(view => view.ViewName == viewName)
+                ?? views.FirstOrDefault(view => string.Equals(view.ViewName, viewName, StringComparison.OrdinalIgnoreCase));
         }
 
         public Task<List<DbProcModel>> GetProcListAsync()
@@ -251,9 +251,16 @@ namespace Azrng.DataAccess.DbBridge
             cancellationToken.ThrowIfCancellationRequested();
             var sql = GetOptionalSql(SystemOperatorConst.SchemaRoutine);
             if (string.IsNullOrWhiteSpace(sql))
-                throw new NotSupportedException("璇ユ暟鎹簱绫诲瀷鏆備笉鏀寔璇ユ柟娉?");
+                throw new NotSupportedException("当前数据库未提供例程元数据。");
 
             return await QueryMetadataAsync<RoutineModel>(sql, new { schema_name = schemaName }, cancellationToken);
+        }
+
+        public async Task<List<RoutineModel>> GetSchemaRoutineOverloadsAsync(string schemaName, string routineName, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var sql = GetRequiredSql(SystemOperatorConst.RoutineOverloads);
+            return await QueryMetadataAsync<RoutineModel>(sql, new { schema_name = schemaName, routine_name = routineName }, cancellationToken);
         }
 
         public Task<RoutineModel?> GetSchemaRoutineAsync(string schemaName, string routineName)
@@ -262,6 +269,9 @@ namespace Azrng.DataAccess.DbBridge
         public async Task<RoutineModel?> GetSchemaRoutineAsync(string schemaName, string routineName, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (GetOptionalSql(SystemOperatorConst.RoutineOverloads) != null)
+                return (await GetSchemaRoutineOverloadsAsync(schemaName, routineName, cancellationToken)).FirstOrDefault();
+
             var routineSql = GetOptionalSql(SystemOperatorConst.SchemaRoutine);
             if (!string.IsNullOrWhiteSpace(routineSql))
             {

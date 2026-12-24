@@ -19,23 +19,26 @@ namespace Azrng.DataAccess.DbBridge
                     SystemOperatorConst.SchemaTableName,
                     @"SELECT database AS SchemaName,
        name AS TableName
-FROM system.tables;"
+FROM system.tables
+WHERE NOT endsWith(engine, 'View');"
                 },
                 {
                     SystemOperatorConst.SchemaTableInfoList,
                     @"SELECT 0 AS TableId,
        name AS TableName,
-       comment AS TableComment
+       comment AS TableComment,
+       accurateCastOrNull(total_rows, 'Int64') AS RowEstimate
 FROM system.tables
-WHERE database = @schema_name;"
+WHERE NOT endsWith(engine, 'View') AND database = @schema_name;"
                 },
                 {
                     SystemOperatorConst.SchemaTableInfo,
                     @"SELECT 0 AS TableId,
        name AS TableName,
-       comment AS TableComment
+       comment AS TableComment,
+       accurateCastOrNull(total_rows, 'Int64') AS RowEstimate
 FROM system.tables
-WHERE database = @schema_name
+WHERE NOT endsWith(engine, 'View') AND database = @schema_name
   AND name = @table_name;"
                 },
                 {
@@ -43,12 +46,9 @@ WHERE database = @schema_name
                     @"SELECT t.name AS TableName,
        c.name AS ColumnName,
        c.type AS ColumnType,
-       CASE
-           WHEN c.type LIKE 'FixedString(%' THEN CAST(substring(c.type, 13, length(c.type) - 13) AS Int32)
-           WHEN c.type LIKE 'String(%' THEN CAST(substring(c.type, 8, length(c.type) - 8) AS Int32)
-           WHEN c.type LIKE 'Decimal(%' THEN CAST(substring(c.type, 8, position(c.type, ',') - 8) AS Int32)
-           ELSE NULL
-           END AS ColumnLength,
+       c.type AS NativeType,
+       FALSE AS IsUnique,
+       nullIf(extract(c.type, '^(?:FixedString|String|Decimal)[(]([0-9]+)'), '') AS ColumnLength,
        c.default_expression AS ColumnDefault,
        c.comment AS ColumnComment,
        FALSE AS IsIdentity,
@@ -75,12 +75,9 @@ ORDER BY t.name, c.position;"
                     @"SELECT t.name AS TableName,
        c.name AS ColumnName,
        c.type AS ColumnType,
-       CASE
-           WHEN c.type LIKE 'FixedString(%' THEN CAST(substring(c.type, 13, length(c.type) - 13) AS Int32)
-           WHEN c.type LIKE 'String(%' THEN CAST(substring(c.type, 8, length(c.type) - 8) AS Int32)
-           WHEN c.type LIKE 'Decimal(%' THEN CAST(substring(c.type, 8, position(c.type, ',') - 8) AS Int32)
-           ELSE NULL
-           END AS ColumnLength,
+       c.type AS NativeType,
+       FALSE AS IsUnique,
+       nullIf(extract(c.type, '^(?:FixedString|String|Decimal)[(]([0-9]+)'), '') AS ColumnLength,
        c.default_expression AS ColumnDefault,
        c.comment AS ColumnComment,
        FALSE AS IsIdentity,
@@ -142,39 +139,28 @@ WHERE 1 = 0;"
 FROM system.one
 WHERE 1 = 0;"
                 },
-                {
-                    SystemOperatorConst.TableIndex,
-                    @"SELECT @table_name AS TableName,
-       CAST(NULL AS Nullable(String)) AS IndexName,
-       CAST(NULL AS Nullable(String)) AS Indexdef,
-       FALSE AS Indisunique,
-       FALSE AS Indisprimary,
-       CAST(NULL AS Nullable(String)) AS Description,
-       CAST(NULL AS Nullable(String)) AS ColumnName,
-       CAST(NULL AS Nullable(Int32)) AS IndexPostion,
-       CAST(NULL AS Nullable(String)) AS IndexSort
-FROM system.one
-WHERE 1 = 0;"
-                },
-                {
-                    SystemOperatorConst.SchemaIndex,
-                    @"SELECT CAST(NULL AS Nullable(String)) AS TableName,
-       CAST(NULL AS Nullable(String)) AS IndexName,
-       CAST(NULL AS Nullable(String)) AS Indexdef,
-       FALSE AS Indisunique,
-       FALSE AS Indisprimary,
-       CAST(NULL AS Nullable(String)) AS Description,
-       CAST(NULL AS Nullable(String)) AS ColumnName,
-       CAST(NULL AS Nullable(Int32)) AS IndexPostion,
-       CAST(NULL AS Nullable(String)) AS IndexSort
-FROM system.one
-WHERE 1 = 0;"
-                },
-                { SystemOperatorConst.DbView, string.Empty },
-                { SystemOperatorConst.SchemaView, string.Empty },
+                { SystemOperatorConst.TableIndex, IndexQuery + " AND table = @table_name" },
+                { SystemOperatorConst.SchemaIndex, IndexQuery },
+                { SystemOperatorConst.DbView, ViewQuery },
+                { SystemOperatorConst.SchemaView, ViewQuery + " AND database = @schema_name" },
                 { SystemOperatorConst.DbProc, string.Empty },
                 { SystemOperatorConst.SchemaProc, string.Empty }
             };
+
+        private const string IndexQuery = """
+            SELECT table AS TableName, name AS IndexName, expr AS ColumnName,
+                   concat('INDEX ', name, ' ', expr, ' TYPE ', type_full, ' GRANULARITY ', toString(granularity)) AS Indexdef,
+                   false AS Indisunique, false AS Indisprimary
+            FROM system.data_skipping_indices
+            WHERE database = @schema_name
+            """;
+
+        private const string ViewQuery = """
+            SELECT name AS ViewName, database AS ViewOwner, comment AS ViewDescription,
+                   create_table_query AS ViewDefinition, engine = 'MaterializedView' AS IsMaterialized
+            FROM system.tables
+            WHERE endsWith(engine, 'View')
+            """;
 
         public override DatabaseType DatabaseType => DatabaseType.ClickHouse;
 

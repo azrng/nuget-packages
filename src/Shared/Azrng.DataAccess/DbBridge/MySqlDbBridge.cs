@@ -41,7 +41,8 @@ WHERE TABLE_TYPE = 'BASE TABLE'
                     SystemOperatorConst.SchemaTableInfoList,
                     @"SELECT 0 AS TableId,
        TABLE_NAME AS TableName,
-       TABLE_COMMENT AS TableComment
+       TABLE_COMMENT AS TableComment,
+       CASE WHEN TABLE_ROWS <= 9223372036854775807 THEN CAST(TABLE_ROWS AS SIGNED) END AS RowEstimate
 FROM information_schema.TABLES
 WHERE TABLE_SCHEMA = @schema_name
   AND TABLE_TYPE = 'BASE TABLE';"
@@ -50,7 +51,8 @@ WHERE TABLE_SCHEMA = @schema_name
                     SystemOperatorConst.SchemaTableInfo,
                     @"SELECT 0 AS TableId,
        TABLE_NAME AS TableName,
-       TABLE_COMMENT AS TableComment
+       TABLE_COMMENT AS TableComment,
+       CASE WHEN TABLE_ROWS <= 9223372036854775807 THEN CAST(TABLE_ROWS AS SIGNED) END AS RowEstimate
 FROM information_schema.TABLES
 WHERE TABLE_SCHEMA = @schema_name
   AND TABLE_NAME = @table_name
@@ -64,6 +66,19 @@ WHERE TABLE_SCHEMA = @schema_name
           REPLACE(REPLACE(REPLACE(c.COLUMN_TYPE, c.DATA_TYPE, ''), '(', ''), ')', ''),
           c.CHARACTER_MAXIMUM_LENGTH) AS ColumnLength,
        c.DATA_TYPE AS ColumnType,
+       c.COLUMN_TYPE AS NativeType,
+       c.EXTRA AS Extra,
+       c.CHARACTER_SET_NAME AS CharacterSetName,
+       c.COLLATION_NAME AS CollationName,
+       c.COLUMN_DEFAULT AS RawDefault,
+       c.GENERATION_EXPRESSION AS ComputedExpression,
+       EXISTS (
+           SELECT 1 FROM information_schema.STATISTICS s
+           WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME
+             AND s.NON_UNIQUE = 0
+           GROUP BY s.INDEX_NAME
+           HAVING COUNT(*) = 1 AND MAX(s.COLUMN_NAME) = c.COLUMN_NAME
+       ) AS IsUnique,
        c.COLUMN_DEFAULT AS ColumnDefault,
        c.COLUMN_COMMENT AS ColumnComment,
        c.EXTRA LIKE '%auto_increment%' AS IsIdentity,
@@ -101,6 +116,19 @@ ORDER BY c.ORDINAL_POSITION;"
           REPLACE(REPLACE(REPLACE(c.COLUMN_TYPE, c.DATA_TYPE, ''), '(', ''), ')', ''),
           c.CHARACTER_MAXIMUM_LENGTH) AS ColumnLength,
        c.DATA_TYPE AS ColumnType,
+       c.COLUMN_TYPE AS NativeType,
+       c.EXTRA AS Extra,
+       c.CHARACTER_SET_NAME AS CharacterSetName,
+       c.COLLATION_NAME AS CollationName,
+       c.COLUMN_DEFAULT AS RawDefault,
+       c.GENERATION_EXPRESSION AS ComputedExpression,
+       EXISTS (
+           SELECT 1 FROM information_schema.STATISTICS s
+           WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME
+             AND s.NON_UNIQUE = 0
+           GROUP BY s.INDEX_NAME
+           HAVING COUNT(*) = 1 AND MAX(s.COLUMN_NAME) = c.COLUMN_NAME
+       ) AS IsUnique,
        c.COLUMN_DEFAULT AS ColumnDefault,
        c.COLUMN_COMMENT AS ColumnComment,
        c.EXTRA LIKE '%auto_increment%' AS IsIdentity,
@@ -198,7 +226,7 @@ WHERE TABLE_SCHEMA = @schema_name
 FROM information_schema.STATISTICS a
 WHERE a.TABLE_SCHEMA = @schema_name
   AND a.TABLE_NAME = @table_name
-  AND a.INDEX_NAME <> 'PRIMARY';"
+ORDER BY a.TABLE_NAME, a.INDEX_NAME, a.SEQ_IN_INDEX;"
                 },
                 {
                     SystemOperatorConst.SchemaIndex,
@@ -222,7 +250,7 @@ WHERE a.TABLE_SCHEMA = @schema_name
        CASE a.COLLATION WHEN 'D' THEN 'DESC' ELSE 'ASC' END AS IndexSort
 FROM information_schema.STATISTICS a
 WHERE a.TABLE_SCHEMA = @schema_name
-  AND a.INDEX_NAME <> 'PRIMARY';"
+ORDER BY a.TABLE_NAME, a.INDEX_NAME, a.SEQ_IN_INDEX;"
                 },
                 {
                     SystemOperatorConst.DbView,

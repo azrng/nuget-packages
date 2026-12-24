@@ -12,6 +12,8 @@ Install-Package Azrng.DataAccess -Version 1.1.0-beta1
 dotnet add package Azrng.DataAccess --version 1.1.0-beta1
 ```
 
+**升级提示**　1.1.0-beta1 仍在本地联调。依赖版本已统一到 Azrng.Core 2.1.0，请将消费端及所有引用 DatabaseType 的程序集一起重新编译。1.15.8 的 ClickHouse 枚举值为 6，2.1.0 中 6 表示 Kdbndp，ClickHouse 为 13。旧程序可能内嵌旧数值。仅替换 DLL 会导致工厂无法识别。已有数字配置请按来源版本和数据库类型确认后迁移，不能无条件将所有 6 替换成 13。
+
 ## 快速开始
 
 ### 通过工厂创建
@@ -58,6 +60,7 @@ var estimate = await bridge.GetTableRowEstimateAsync(schemaName, tableName, toke
 
 | 字段 | 使用规则 |
 |---|---|
+| NativeType、IsUnique | 原生类型与单列唯一性。PostgreSQL 排除部分索引，INCLUDE 字段不计入键宽。MySQL 按单列主键或唯一索引判断。ClickHouse 返回 false。 |
 | GenerationKind、GenerationExpression | 生成方式和数据库返回的表达式或默认值。无需构造的表达式可为空，内容仅用于展示。 |
 | IsInsertable、IsUpdatable | 普通命令可否显式赋值，未知为 null。还需确认引擎、表类型、权限和设置。允许赋值的自增、序列、BY DEFAULT 标识列一般仍建议省略。 |
 | IsPrimaryKeyUnique | 仅针对主键整体，复合主键成员不能单独推导唯一性。非主键或未知时为空。 |
@@ -69,7 +72,26 @@ MySQL 虚拟和存储生成列、PostgreSQL 计算列及 ALWAYS 标识列、Clic
 
 旧元数据方法仍可调用。内置桥接支持执行前和执行中取消。第三方直接实现 `IBasicDbBridge` 且未实现新重载时，新查询会抛出 `NotSupportedException`。使用 `GetColumnListAsync(schemaName, cancellationToken: token)` 等明确参数，避免 `default` 字面量与表名重载产生歧义。
 
-**集成测试**　从进程环境变量 `AZRNG_DATAACCESS_PG_CONN`、`AZRNG_DATAACCESS_MYSQL_CONN`、`AZRNG_DATAACCESS_CH_CONN` 读取专用测试库连接串，缺少配置时跳过对应测试。使用可建删临时测试表的独立实例，PostgreSQL 使用 public，MySQL 需指定库，ClickHouse 使用 default 和 HTTP 端口，用户名键为 Username。设置后在仓库根目录运行 `dotnet test test/Azrng.DataAccess.Test`。
+### 批量查询与详情
+
+```csharp
+var tables = await bridge.GetTableInfoListAsync(schemaName, token);
+var views = await bridge.GetSchemaViewListAsync(schemaName, token);
+var keys = await bridge.GetForeignListAsync(schemaName, token);
+if (bridge.DatabaseType == DatabaseType.PostgresSql)
+{
+    var insertTargets = tables.Where(t => t.CanInsert == true);
+    var routines = await bridge.GetSchemaRoutineListAsync(schemaName, token);
+    var overloads = await bridge.GetSchemaRoutineOverloadsAsync(schemaName, routineName, token);
+}
+```
+
+- 三库表列表带 `RowEstimate`，目录统计不可用时为空。PostgreSQL 普通表和分区表都参与查询，`CanInsert` 按架构 USAGE 和表 INSERT 权限计算，不能代替最终写入授权检查。表名列表保留只读表。其他提供程序未声明时该标记为空。
+- PostgreSQL 的 `SchemaOwner` 返回架构所有者。外键以架构、子表、约束名分组，结果按外键位置配对，父表可在其他架构。例程清单只返回签名和注释，按名称再取所有重载。聚合只返回签名，不生成可执行定义。列生成和例程查询面向支持计算列和 prokind 的 PostgreSQL 版本。
+- MySQL 的列元数据保留 `RawDefault`、`ComputedExpression`、`Extra`、`CharacterSetName`、`CollationName`，分别对应原始默认值、计算表达式、附加属性、字符集和排序规则。修改注释前还需核对原生类型、可空性与其他约束。索引列表包含主键索引。
+- 视图通过 `GetSchemaViewAsync` 获取详情。PostgreSQL 和 ClickHouse 用 `IsMaterialized` 标识物化视图。ClickHouse 的索引查询返回跳数索引，Decimal 和 FixedString 的列长度取第一个数字参数。
+
+**集成测试**　从进程环境变量 `AZRNG_DATAACCESS_PG_CONN`、`AZRNG_DATAACCESS_MYSQL_CONN`、`AZRNG_DATAACCESS_CH_CONN` 读取专用测试库连接串，缺少配置时跳过对应测试。使用可建删临时测试表的独立实例，PostgreSQL 使用 public，并需允许创建独立测试架构、例程和物化视图，MySQL 需指定库，ClickHouse 使用 default 和 HTTP 端口，用户名键为 Username。设置后在仓库根目录运行 `dotnet test test/Azrng.DataAccess.Test`。
 
 ### 连接、会话和结果行数
 
@@ -246,6 +268,9 @@ if (dbHelper is Azrng.DataAccess.Helper.DbHelperBase helper)
 ## 当前版本
 
 ### 1.1.0-beta1
+
+- 对齐 Azrng.Core 2.1.0，旧版数字枚举需要按来源迁移并重编译消费端，详见 README。
+- 表清单补充估算，列补充原生类型与单列唯一性。完善三库视图、索引和 MySQL 列定义，支持 PostgreSQL 架构所有者、表权限、跨架构复合外键及例程重载。
 
 - 为原有 22 个元数据查询增加可取消重载，保留旧签名。
 - MySQL、PostgreSQL、ClickHouse 补充列生成方式、表达式、可写性和主键整体唯一性，提供表定义、行数估算和方言能力。

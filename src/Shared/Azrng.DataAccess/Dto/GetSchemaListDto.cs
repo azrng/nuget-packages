@@ -14,5 +14,8 @@
         /// schema说明
         /// </summary>
         public string SchemaComment { get; set; } = string.Empty;
+
+        /// <summary>架构所有者，未提供时为空字符串。</summary>
+        public string SchemaOwner { get; set; } = string.Empty;
     }
 }

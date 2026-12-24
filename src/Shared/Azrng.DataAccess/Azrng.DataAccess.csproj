@@ -24,7 +24,7 @@
 
     <ItemGroup>
         <PackageReference Include="Dapper" Version="2.1.66"/>
-        <PackageReference Include="Azrng.Core" Version="1.15.8"/>
+        <PackageReference Include="Azrng.Core" Version="2.1.0"/>
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">

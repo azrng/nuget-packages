@@ -92,6 +92,9 @@
         /// </summary>
         public const string SchemaRoutine = "SchemaRoutine";
 
+        /// <summary>按名称查询例程重载。</summary>
+        public const string RoutineOverloads = "RoutineOverloads";
+
         /// <summary>
         /// 查询数据库列表
         /// </summary>

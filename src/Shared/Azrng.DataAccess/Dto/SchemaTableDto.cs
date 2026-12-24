@@ -14,5 +14,8 @@ namespace Azrng.DataAccess.Dto
         /// 表名
         /// </summary>
         public string TableName { get; set; } = string.Empty;
+
+        /// <summary>PostgreSQL 是否具备架构 USAGE 及表级 INSERT 权限。未判断时为空。</summary>
+        public bool? CanInsert { get; set; }
     }
 }
