@@ -69,7 +69,7 @@ public class DevLogDashboardMiddleware
         if (string.IsNullOrEmpty(path))
         {
             context.Response.StatusCode = 302;
-            context.Response.Headers.Append("Location", options.EndpointPath + "/");
+            context.Response.Headers.Append("Location", options.EndpointPath + "/" + context.Request.QueryString);
             return;
         }
 

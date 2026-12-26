@@ -19,6 +19,24 @@ namespace DevLogDashboard.Test.Middleware;
 public class DevLogDashboardMiddlewareTest
 {
     [Theory]
+    [InlineData("")]
+    [InlineData("?embed=true&showLogo=true&headerColor=1677ff")]
+    public async Task Dashboard_WithoutTrailingSlash_ShouldPreserveQueryOnRedirect(string query)
+    {
+        using var services = new ServiceCollection()
+            .AddDevLogDashboard(options => options.EndpointPath = "/tools/logs")
+            .BuildServiceProvider();
+        var app = new ApplicationBuilder(services);
+        app.UseDevLogDashboard();
+        var context = CreateContext(services, "/tools/logs", query);
+
+        await app.Build()(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status302Found);
+        context.Response.Headers.Location.ToString().Should().Be("/tools/logs/" + query);
+    }
+
+    [Theory]
     [InlineData(200, LogLevel.Warning, false)]
     [InlineData(404, LogLevel.Error, false)]
     [InlineData(500, LogLevel.Error, true)]

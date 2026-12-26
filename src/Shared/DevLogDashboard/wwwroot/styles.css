@@ -81,6 +81,17 @@ svg {
     font-size: 13px;
 }
 #btnRefresh:hover { background: #2a4054; }
+.brand[hidden] + .tabs { margin-left: 0; }
+.light-header { color: var(--ink); border-bottom: 1px solid var(--line); }
+.light-header :is(.brand-suffix, .tab), .light-header #lastUpdated { color: var(--muted); }
+.light-header .tab:is(.active, :hover) { color: var(--accent); }
+.light-header .tab.active { border-color: currentColor; }
+.light-header #btnRefresh { border-color: var(--line); }
+.light-header #btnRefresh:hover { background: var(--soft); }
+.custom-header :is(.brand-suffix, .tab, #lastUpdated) { color: inherit; }
+.custom-header .tab.active, .custom-header #btnRefresh { border-color: currentColor; }
+.custom-header .tab:hover, .custom-header #btnRefresh:hover { text-decoration: underline; background: transparent; }
+.custom-header :focus-visible { outline-color: currentColor; }
 #btnRefresh.loading svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .status-banner { padding: 9px var(--gutter); color: #884606; background: #fff2cf; }
@@ -97,6 +108,8 @@ svg {
     background: #fff;
     box-shadow: 0 2px 6px #0f293d06;
 }
+.embedded { background: transparent; }
+.embedded .workspace { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .toolbar {
     flex: none;
     position: relative;
@@ -428,7 +441,7 @@ button.log-header:focus-visible { outline-offset: -2px; }
     .log-time span { display: none; }
 }
 @media (max-height: 520px) {
-    #app { height: auto; min-height: 100dvh; }
-    .workspace, .panel, .log-list, .trace-list { flex: auto; }
+    body:not(.embedded) #app { height: auto; min-height: 100dvh; }
+    body:not(.embedded) :is(.workspace, .panel, .log-list, .trace-list) { flex: auto; }
     .date-panel { max-height: 45dvh; }
 }

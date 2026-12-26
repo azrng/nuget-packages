@@ -18,7 +18,7 @@
 ### 1. 安装 NuGet 包
 
 ```bash
-dotnet add package Azrng.DevLogDashboard --version 1.0.0
+dotnet add package Azrng.DevLogDashboard --version 1.1.0
 ```
 
 ### 2. 配置服务
@@ -96,6 +96,23 @@ public class ValuesController : ControllerBase
 ### 4. 访问仪表板
 
 启动应用后访问：`http://localhost:{port}/dev-logs`
+
+### 5. 嵌入已有页面（可选）
+
+在有明确高度的容器中使用 iframe。内嵌模式去掉外围留白、边框和阴影，保留日志列表、请求追踪、筛选和刷新。独立打开 `/dev-logs/` 仍使用原来的布局。
+
+```html
+<iframe title="系统日志" src="/dev-logs/?embed=true"
+        style="display: block; width: 100%; height: 100%; border: 0"></iframe>
+```
+
+| URL 参数 | 可选值 | 默认行为 |
+| --- | --- | --- |
+| `embed` | `true`、`false` | 默认 `false`，设为 `true` 时使用内嵌布局 |
+| `showLogo` | `true`、`false` | 独立模式显示图标和品牌名，内嵌模式隐藏 |
+| `headerColor` | 六位十六进制颜色（不带 `#`）或 `transparent` | 独立模式为 `142436`，内嵌模式为 `ffffff` |
+
+例如 `/dev-logs/?embed=true&showLogo=true&headerColor=1677ff` 会在内嵌时保留品牌并使用蓝色顶栏。顶栏文字和图标随底色调整，透明顶栏使用深色文字，适合浅色背景。无效参数按各自的默认值处理。参数仅影响显示，不改变访问权限。
 
 ## 配置选项
 
@@ -373,11 +390,10 @@ public async ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, Cancellation
 
 ## 当前版本
 
-### 1.0.0
+### 1.1.0
 
-- 后台写入失败时优先重试原批次，停机时先刷新未确认的日志。自定义存储应按 `LogEntry.Id` 去重。
-- 修复泛型注册、内存容量限制、组合筛选和时间排序分页问题。
-- 统一请求日志级别过滤，修复含引号的日志搜索和追踪详情。
+- 新增 `embed`、`showLogo` 和 `headerColor` URL 参数，支持内嵌布局、品牌显隐和顶栏配色。
+- 访问面板时省略末尾斜杠，重定向后仍保留查询参数。
 
 查看[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/DevLogDashboard/CHANGELOG.md)。
 

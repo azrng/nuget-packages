@@ -19,6 +19,7 @@ const datePicker = document.getElementById('datePicker');
 const modal = document.getElementById('logDetailModal');
 
 // 初始化
+applyDashboardLayout();
 document.addEventListener('DOMContentLoaded', () => {
     initEventListeners();
     initDateTimeRange(); // 先使用客户端时间初始化
@@ -26,6 +27,37 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshDashboardStatus(true);
     window.setInterval(() => refreshDashboardStatus(false), 10000);
 });
+
+function applyDashboardLayout() {
+    const params = new URLSearchParams(location.search);
+    const embedded = params.get('embed') === 'true';
+    const showLogo = params.get('showLogo');
+    document.body.classList.toggle('embedded', embedded);
+    document.querySelector('.brand').hidden = showLogo === 'false' || (embedded && showLogo !== 'true');
+
+    const requestedColor = params.get('headerColor')?.toLowerCase() ?? '';
+    const validColor = requestedColor === 'transparent' || /^[0-9a-f]{6}$/.test(requestedColor);
+    if (!validColor && !embedded) return;
+
+    const color = validColor ? requestedColor : 'ffffff';
+    const header = document.querySelector('.header');
+    header.style.backgroundColor = color === 'transparent' ? color : '#' + color;
+    if (color === 'transparent' || color === 'ffffff') {
+        header.classList.add('light-header');
+    } else {
+        header.classList.add('custom-header');
+        header.style.color = headerTextColor(color);
+    }
+}
+
+// 根据 sRGB 相对亮度，选取与背景对比度更高的黑色或白色。
+function headerTextColor(color) {
+    const [r, g, b] = color.match(/../g).map(hex => {
+        const channel = parseInt(hex, 16) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000' : '#fff';
+}
 
 // 初始化事件监听
 function initEventListeners() {
