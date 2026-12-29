@@ -1,5 +1,10 @@
 # DevLogDashboard 变更记录
 
+## 1.2.0
+
+- 新增短期票据登录。宿主可通过 `IDevLogDashboardTicketService` 创建登录地址或票据，有效期内允许重复、并发登录。
+- 支持独立启用票据认证或与 Basic 并用。登录后通过 Cookie 访问页面和 API，跳转保留展示参数并移除票据。
+
 ## 1.1.0
 
 - 支持通过 `embed=true` 在已有页面中嵌入日志面板。使用 `showLogo` 控制图标和品牌名，使用 `headerColor` 设置顶栏颜色或透明背景。无参数时保持独立页面原有样式。

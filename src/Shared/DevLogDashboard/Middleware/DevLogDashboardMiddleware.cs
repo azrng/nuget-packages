@@ -1,3 +1,4 @@
+using Azrng.DevLogDashboard.Authentication;
 using Azrng.DevLogDashboard.Options;
 using Azrng.DevLogDashboard.Storage;
 using Microsoft.AspNetCore.Http;
@@ -69,7 +70,8 @@ public class DevLogDashboardMiddleware
         if (string.IsNullOrEmpty(path))
         {
             context.Response.StatusCode = 302;
-            context.Response.Headers.Append("Location", options.EndpointPath + "/" + context.Request.QueryString);
+            var endpoint = context.Request.PathBase.HasValue ? context.Request.PathBase.ToUriComponent() : options.EndpointPath;
+            context.Response.Headers.Append("Location", endpoint + "/" + context.Request.QueryString);
             return;
         }
 
@@ -97,6 +99,52 @@ public class DevLogDashboardMiddleware
 
     private static async Task<bool> AuthorizeAsync(HttpContext context, DevLogDashboardOptions options)
     {
+        if (options.TicketAuthentication is { } ticketOptions)
+        {
+            const string cookieName = "Azrng.DevLogDashboard.Session";
+            var request = context.Request;
+            var tickets = context.RequestServices.GetRequiredService<DevLogDashboardTicketService>();
+            if (request.Query.TryGetValue("ticket", out var values))
+            {
+                // 显式票据优先，失败时不回退到已有会话或 Basic。
+                context.Response.Headers["Cache-Control"] = "no-store";
+                context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                if (!request.IsHttps || !HttpMethods.IsGet(request.Method)
+                    || request.Path.Value is not ("" or "/" or null)
+                    || values.Count != 1 || !tickets.ValidateTicket(values[0]))
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return false;
+                }
+
+                var path = request.PathBase.ToUriComponent();
+                context.Response.Cookies.Append(cookieName, tickets.CreateSession(), new CookieOptions
+                {
+                    HttpOnly = true,
+                    Secure = true,
+                    SameSite = SameSiteMode.None,
+                    Path = path,
+                    MaxAge = ticketOptions.SessionLifetime
+                });
+                var query = QueryString.Create(request.Query.Where(pair =>
+                    !pair.Key.Equals("ticket", StringComparison.OrdinalIgnoreCase)));
+                context.Response.Redirect(path + "/" + query);
+                return false;
+            }
+
+            if (request.IsHttps && tickets.ValidateSession(request.Cookies[cookieName]))
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity("DevLogDashboard.Ticket"));
+                return true;
+            }
+
+            if (options.BasicAuthentication == null)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return false;
+            }
+        }
+
         if (options.BasicAuthentication == null)
         {
             return true;

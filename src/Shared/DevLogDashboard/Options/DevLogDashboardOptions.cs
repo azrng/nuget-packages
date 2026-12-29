@@ -41,6 +41,11 @@ public class DevLogDashboardOptions
     public DevLogDashboardBasicAuthenticationOptions? BasicAuthentication { get; set; }
 
     /// <summary>
+    /// 配置后允许使用短期票据登录，未同时配置 Basic 时仅接受票据及其会话。
+    /// </summary>
+    public DevLogDashboardTicketAuthenticationOptions? TicketAuthentication { get; set; }
+
+    /// <summary>
     /// 忽略的路径（不记录日志）
     /// </summary>
     public ICollection<string> IgnoredPaths { get; set; } = new[]

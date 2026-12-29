@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using Azrng.DevLogDashboard.Authentication;
 using Azrng.DevLogDashboard.Extensions;
 using Common.HttpClients;
 using HttpTestApi.Storage;
@@ -12,11 +15,17 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 // 添加 DevLogDashboard 服务（默认使用内存存储）
+var signingAccessKey = builder.Configuration["Dashboard:SigningAccessKey"];
+var enableTicketDemo = builder.Environment.IsDevelopment() && !string.IsNullOrWhiteSpace(signingAccessKey);
 builder.Services.AddDevLogDashboard(options =>
 {
     options.EndpointPath = "/dev-logs";
     options.ApplicationName = "SampleWebApi";
     options.ApplicationVersion = "1.0.0";
+    if (enableTicketDemo)
+    {
+        options.TicketAuthentication = new();
+    }
 });
 
 // 如需使用 PostgreSQL 存储，请先确保数据库可访问，然后取消下面代码的注释：
@@ -51,6 +60,26 @@ if (app.Environment.IsDevelopment())
 
     // 使用 DevLogDashboard（完全自包含，不需要额外的路由设置）
     app.UseDevLogDashboard();
+
+    if (enableTicketDemo)
+    {
+        // 示例仅供受信后台通过 HTTPS 调用，实际项目可换成宿主已有的授权策略。
+        app.MapPost("/dashboard/login", (HttpContext context, IDevLogDashboardTicketService tickets) =>
+        {
+            context.Response.Headers["Cache-Control"] = "no-store";
+            if (!context.Request.IsHttps || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString()),
+                Encoding.UTF8.GetBytes($"Bearer {signingAccessKey}")))
+            {
+                return Results.Unauthorized();
+            }
+
+            // 同应用可直接使用相对地址，跨应用由调用方拼接目标站点地址。
+            return context.Request.Query["format"] == "ticket"
+                ? Results.Text(tickets.CreateTicket())
+                : Results.Text(tickets.CreateLoginUrl());
+        });
+    }
 }
 
 app.UseAuthorization();

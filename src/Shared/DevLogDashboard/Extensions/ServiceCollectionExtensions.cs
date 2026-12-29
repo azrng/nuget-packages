@@ -1,4 +1,5 @@
-﻿using Azrng.DevLogDashboard.Background;
+﻿using Azrng.DevLogDashboard.Authentication;
+using Azrng.DevLogDashboard.Background;
 using Azrng.DevLogDashboard.Middleware;
 using Azrng.DevLogDashboard.Models;
 using Azrng.DevLogDashboard.Options;
@@ -53,7 +54,7 @@ public static class ServiceCollectionExtensions
             services.AddSingleton<ILogStore, TLogStore>();
         }
 
-        return RegisterCommonServices(services, backgroundOptions);
+        return RegisterCommonServices(services, options, backgroundOptions);
     }
 
     /// <summary>
@@ -69,7 +70,7 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton(options);
         services.AddSingleton<ILogStore>(logStoreFactory);
-        return RegisterCommonServices(services, backgroundOptions);
+        return RegisterCommonServices(services, options, backgroundOptions);
     }
 
     /// <summary>
@@ -98,8 +99,21 @@ public static class ServiceCollectionExtensions
         return options;
     }
 
-    private static IServiceCollection RegisterCommonServices(IServiceCollection services, BackgroundLogWriterOptions backgroundOptions)
+    private static IServiceCollection RegisterCommonServices(IServiceCollection services,
+        DevLogDashboardOptions options, BackgroundLogWriterOptions backgroundOptions)
     {
+        if (options.TicketAuthentication is { } ticket)
+        {
+            if (ticket.TicketLifetime <= TimeSpan.Zero || ticket.SessionLifetime <= TimeSpan.Zero)
+            {
+                throw new InvalidOperationException("DevLogDashboard TicketLifetime 和 SessionLifetime 必须大于零。");
+            }
+
+            services.AddDataProtection();
+            services.AddSingleton<DevLogDashboardTicketService>();
+            services.AddSingleton<IDevLogDashboardTicketService>(sp => sp.GetRequiredService<DevLogDashboardTicketService>());
+        }
+
         services.AddHttpContextAccessor();
         services.AddSingleton<IBackgroundLogQueue>(sp =>
             new BackgroundLogQueue(sp.GetRequiredService<DevLogDashboardOptions>().MaxLogCount));

@@ -18,7 +18,7 @@
 ### 1. 安装 NuGet 包
 
 ```bash
-dotnet add package Azrng.DevLogDashboard --version 1.1.0
+dotnet add package Azrng.DevLogDashboard --version 1.2.0
 ```
 
 ### 2. 配置服务
@@ -124,7 +124,8 @@ public class ValuesController : ControllerBase
 | `MaxLogCount` | int | 10000 | 后台队列容量，同时控制内置内存存储的保留条数 |
 | `OnlyLogErrors` | bool | false | 启用后只记录 Warning 及以上级别，同时遵守 `MinLogLevel` |
 | `MinLogLevel` | LogLevel | Trace | 应用日志、请求结束和异常日志的最低级别 |
-| `BasicAuthentication` | DevLogDashboardBasicAuthenticationOptions | null | 配置后启用内置 Basic 认证；未配置时允许匿名访问 |
+| `BasicAuthentication` | DevLogDashboardBasicAuthenticationOptions | null | 配置后启用内置 Basic 认证 |
+| `TicketAuthentication` | DevLogDashboardTicketAuthenticationOptions | null | 配置后支持 HTTPS 票据登录，两种认证都未配置时允许匿名访问 |
 | `ApplicationName` | string | - | 应用名称 |
 | `ApplicationVersion` | string | - | 应用版本 |
 | `IgnoredPaths` | ICollection<string> | [/health, /healthz, /ready, /metrics, /dev-logs, /favicon.ico] | 忽略的路径 |
@@ -199,6 +200,55 @@ builder.Services.AddDevLogDashboard(options =>
     };
 });
 ```
+
+### 短期票据登录
+
+适用于从管理后台打开面板或嵌入 iframe。在**运行面板的应用**启用认证，调用方无需持有面板的加密密钥。
+
+```csharp
+using Azrng.DevLogDashboard.Authentication;
+using Azrng.DevLogDashboard.Extensions;
+
+builder.Services.AddDevLogDashboard(options =>
+{
+    options.TicketAuthentication = new()
+    {
+        TicketLifetime = TimeSpan.FromMinutes(1),
+        SessionLifetime = TimeSpan.FromHours(2)
+    };
+});
+```
+
+沿用快速开始中的 `app.UseDevLogDashboard()`。两个有效期必须大于零，使用 `options.TicketAuthentication = new();` 即采用上述默认值。票据有效期内可多次、并发登录，每次成功登录都产生独立的固定期限会话，票据到期不影响已有会话。
+
+#### 同应用打开面板
+
+仅启用票据后才可注入 `IDevLogDashboardTicketService`。先由宿主验证用户的查看权限，再调用 `CreateLoginUrl()`。下面的 POST 示例假定宿主已配置认证和 `DashboardAccess` 授权策略，使用 Cookie 授权的宿主还应启用防伪验证。
+
+```csharp
+app.MapPost("/dashboard/login", (HttpContext context, IDevLogDashboardTicketService tickets) =>
+{
+    context.Response.Headers["Cache-Control"] = "no-store";
+    return Results.Text(context.Request.PathBase + tickets.CreateLoginUrl());
+}).RequireAuthorization("DashboardAccess");
+```
+
+返回的地址形如 `/dev-logs/?ticket=...`。前端可直接打开，或追加 `&embed=true` 作为 iframe 地址。`CreateLoginUrl()` 使用已配置的 `EndpointPath`，宿主负责补充外部路径前缀。
+
+#### 跨应用打开面板
+
+1. 目标服务在受保护的 POST 接口中调用 `tickets.CreateTicket()`，以纯文本返回票据并设置 `Cache-Control: no-store`。包本身不发布签发接口。
+2. 管理后台校验当前用户对目标服务的访问权限，再通过 HTTPS 使用服务身份调用该接口。服务凭据只放在后台。
+3. 后台使用预先配置的目标站点与面板路径拼接 `/dev-logs/?ticket=...` 并交给浏览器打开。前端只拿短期链接。跨站 iframe 受浏览器第三方 Cookie 策略影响，受限时可改为顶层窗口打开。
+
+可运行示例见 [HttpTestApi](https://github.com/azrng/nuget-packages/blob/master/src/Services/HttpTestApi/Program.cs)。开发环境下，通过用户机密 `Dashboard:SigningAccessKey` 或环境变量 `Dashboard__SigningAccessKey` 设置高强度随机访问密钥后，使用 HTTPS 启动。受信后台以 `Authorization: Bearer <访问密钥>` 调用 `POST /dashboard/login` 获取相对地址，或调用 `POST /dashboard/login?format=ticket` 获取票据。未设置密钥时示例不注册签发接口，示例面板保持匿名。
+
+#### 认证与部署边界
+
+- 仅在面板根路径的 HTTPS GET 请求上兑换票据。成功后写入限定面板路径的 `Secure; HttpOnly; SameSite=None` Cookie，302 跳转移除票据并保留其余查询参数。反向代理终止 TLS 时，需在面板中间件之前正确处理可信代理转发的协议和路径前缀。
+- 显式传入空、重复、无效或过期票据时返回 401。没有票据时先验证会话，再尝试已配置的 Basic。仅启用票据时，未登录访问页面、静态资源和 API 均返回 401。
+- 任何持有票据的人都能在有效期内登录。禁止记录完整登录链接、签发响应、Cookie 和认证头。请在接入前过滤网关、宿主请求日志及监控中的查询字符串，跳转无法清除首次请求的日志。
+- 票据和会话使用 ASP.NET Core Data Protection 分别保护。多实例部署需共享受保护的密钥环，保持相同的应用标识、面板路径和系统时间。无服务端票据存储，不支持单独撤销已签发的票据。
 
 ## 自定义存储实现
 
@@ -384,16 +434,16 @@ public async ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, Cancellation
 2. **内存限制**: 使用 `InMemoryLogStore` 时，默认最大存储 10000 条日志，超出后自动清理最旧的日志
 3. **后台批量写入**: 日志默认通过后台队列批量写入，不阻塞业务线程，日志写入可能有轻微延迟
 4. **线程安全**: `InMemoryLogStore` 使用 ReaderWriterLockSlim 保证多线程并发安全
-5. **授权安全**: 默认允许匿名访问；如需保护仪表板，请配置 `BasicAuthentication`
+5. **授权安全**: 默认允许匿名访问；如需保护仪表板，请配置 `BasicAuthentication` 或 `TicketAuthentication`
 6. **自定义存储**: 使用自定义存储实现时，请确保 `InitializeAsync` 方法幂等性，避免重复初始化
 7. **时间倒序**: 日志列表默认按时间倒序显示（最新的在前）
 
 ## 当前版本
 
-### 1.1.0
+### 1.2.0
 
-- 新增 `embed`、`showLogo` 和 `headerColor` URL 参数，支持内嵌布局、品牌显隐和顶栏配色。
-- 访问面板时省略末尾斜杠，重定向后仍保留查询参数。
+- 新增短期票据登录。宿主可通过 `IDevLogDashboardTicketService` 创建登录地址或票据，有效期内允许重复、并发登录。
+- 支持独立启用票据认证或与 Basic 并用。登录后通过 Cookie 访问页面和 API，跳转保留展示参数并移除票据。
 
 查看[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/DevLogDashboard/CHANGELOG.md)。
 
