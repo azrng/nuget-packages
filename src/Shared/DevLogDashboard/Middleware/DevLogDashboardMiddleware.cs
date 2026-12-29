@@ -97,45 +97,58 @@ public class DevLogDashboardMiddleware
         return reader.ReadToEnd();
     }
 
-    private static async Task<bool> AuthorizeAsync(HttpContext context, DevLogDashboardOptions options)
+    private async Task<bool> AuthorizeAsync(HttpContext context, DevLogDashboardOptions options)
     {
-        if (options.TicketAuthentication is { } ticketOptions)
+        if (options.TicketAuthentication != null)
         {
-            const string cookieName = "Azrng.DevLogDashboard.Session";
             var request = context.Request;
+            var path = request.Path.Value;
             var tickets = context.RequestServices.GetRequiredService<DevLogDashboardTicketService>();
-            if (request.Query.TryGetValue("ticket", out var values))
+            var hasTicket = request.Query.TryGetValue("ticket", out var values);
+            var isRoot = path is "" or "/" or null;
+            if (hasTicket || (isRoot && request.Query["resume"] == "1"))
             {
-                // 显式票据优先，失败时不回退到已有会话或 Basic。
                 context.Response.Headers["Cache-Control"] = "no-store";
                 context.Response.Headers["Referrer-Policy"] = "no-referrer";
-                if (!request.IsHttps || !HttpMethods.IsGet(request.Method)
-                    || request.Path.Value is not ("" or "/" or null)
-                    || values.Count != 1 || !tickets.ValidateTicket(values[0]))
+                if (!isRoot || !request.IsHttps || !HttpMethods.IsGet(request.Method)
+                    || (hasTicket && (values.Count != 1 || !tickets.ValidateTicket(values[0]))))
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return false;
                 }
 
-                var path = request.PathBase.ToUriComponent();
-                context.Response.Cookies.Append(cookieName, tickets.CreateSession(), new CookieOptions
+                // 刷新时只返回空壳，浏览器恢复已有会话后才能从 API 获取日志。
+                var token = hasTicket ? tickets.CreateSession() : string.Empty;
+                var metadata = $"<meta name=\"dashboard-session\" content=\"{token}\">";
+                if (string.IsNullOrEmpty(path))
                 {
-                    HttpOnly = true,
-                    Secure = true,
-                    SameSite = SameSiteMode.None,
-                    Path = path,
-                    MaxAge = ticketOptions.SessionLifetime
-                });
-                var query = QueryString.Create(request.Query.Where(pair =>
-                    !pair.Key.Equals("ticket", StringComparison.OrdinalIgnoreCase)));
-                context.Response.Redirect(path + "/" + query);
+                    // 无尾斜杠时直接返回页面，避免通过重定向再次传递票据。
+                    var root = System.Text.Encodings.Web.HtmlEncoder.Default.Encode(request.PathBase.ToUriComponent());
+                    metadata += $"<base href=\"{root}/\">";
+                }
+
+                context.Response.ContentType = "text/html; charset=utf-8";
+                await context.Response.WriteAsync(_indexHtmlContent.Replace("<!-- 登录会话 -->", metadata));
                 return false;
             }
 
-            if (request.IsHttps && tickets.ValidateSession(request.Cookies[cookieName]))
+            if (path is "/styles.css" or "/app.js")
             {
-                context.User = new ClaimsPrincipal(new ClaimsIdentity("DevLogDashboard.Ticket"));
                 return true;
+            }
+
+            var header = request.Headers.Authorization.ToString();
+            if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                if (request.IsHttps && path?.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) == true
+                    && tickets.ValidateSession(header["Bearer ".Length..]))
+                {
+                    context.User = new ClaimsPrincipal(new ClaimsIdentity("DevLogDashboard.Ticket"));
+                    return true;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return false;
             }
 
             if (options.BasicAuthentication == null)

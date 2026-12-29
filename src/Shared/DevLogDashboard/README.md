@@ -239,15 +239,17 @@ app.MapPost("/dashboard/login", (HttpContext context, IDevLogDashboardTicketServ
 
 1. 目标服务在受保护的 POST 接口中调用 `tickets.CreateTicket()`，以纯文本返回票据并设置 `Cache-Control: no-store`。包本身不发布签发接口。
 2. 管理后台校验当前用户对目标服务的访问权限，再通过 HTTPS 使用服务身份调用该接口。服务凭据只放在后台。
-3. 后台使用预先配置的目标站点与面板路径拼接 `/dev-logs/?ticket=...` 并交给浏览器打开。前端只拿短期链接。跨站 iframe 受浏览器第三方 Cookie 策略影响，受限时可改为顶层窗口打开。
+3. 后台使用预先配置的目标站点与面板路径拼接 `/dev-logs/?ticket=...` 并交给浏览器打开。前端只拿短期链接。面板在 iframe 内请求自己的同源 API，不依赖第三方 Cookie。父页面若重新设置 iframe 的原始地址，需确保票据仍有效或重新获取。
 
 可运行示例见 [HttpTestApi](https://github.com/azrng/nuget-packages/blob/master/src/Services/HttpTestApi/Program.cs)。开发环境下，通过用户机密 `Dashboard:SigningAccessKey` 或环境变量 `Dashboard__SigningAccessKey` 设置高强度随机访问密钥后，使用 HTTPS 启动。受信后台以 `Authorization: Bearer <访问密钥>` 调用 `POST /dashboard/login` 获取相对地址，或调用 `POST /dashboard/login?format=ticket` 获取票据。未设置密钥时示例不注册签发接口，示例面板保持匿名。
 
 #### 认证与部署边界
 
-- 仅在面板根路径的 HTTPS GET 请求上兑换票据。成功后写入限定面板路径的 `Secure; HttpOnly; SameSite=None` Cookie，302 跳转移除票据并保留其余查询参数。反向代理终止 TLS 时，需在面板中间件之前正确处理可信代理转发的协议和路径前缀。
-- 显式传入空、重复、无效或过期票据时返回 401。没有票据时先验证会话，再尝试已配置的 Basic。仅启用票据时，未登录访问页面、静态资源和 API 均返回 401。
-- 任何持有票据的人都能在有效期内登录。禁止记录完整登录链接、签发响应、Cookie 和认证头。请在接入前过滤网关、宿主请求日志及监控中的查询字符串，跳转无法清除首次请求的日志。
+- 仅在面板根路径的 HTTPS GET 请求上兑换票据。成功后返回禁止缓存的 HTML，前端读取会话令牌，从地址栏移除票据，保留展示参数并加上 `resume=1`。反向代理终止 TLS 时，需在面板中间件之前正确处理可信代理转发的协议和路径前缀。
+- 显式传入空、重复、无效或过期票据时返回 401。直接打开无票据的面板时仍要求 Basic，未配置 Basic 则返回 401。票据模式下 CSS、JS 和 `?resume=1` 恢复页允许匿名加载，不含任何日志或有效凭据。所有日志 API 均需有效会话或已配置的 Basic 认证。
+- 面板从内存读取令牌，通过 `Authorization: Bearer` 请求 API。浏览器允许时按面板路径写入 `sessionStorage`，在同一标签页刷新已清理地址的面板时可恢复。存储被禁用或写入失败时仍能使用当前页面，刷新后需要新登录链接。会话过期时请从管理后台重新打开面板。
+- 会话令牌可被同源脚本读取，应仅在受信任的站点部署，避免加载不受信任的脚本。反向代理需将 Authorization 头转发给面板。
+- 任何持有票据的人都能在有效期内登录。禁止记录完整登录链接、签发响应、登录页面响应体和认证头。请在接入前过滤网关、宿主请求日志及监控中的查询字符串，清理地址栏无法清除首次请求的日志。
 - 票据和会话使用 ASP.NET Core Data Protection 分别保护。多实例部署需共享受保护的密钥环，保持相同的应用标识、面板路径和系统时间。无服务端票据存储，不支持单独撤销已签发的票据。
 
 ## 自定义存储实现
@@ -443,7 +445,7 @@ public async ValueTask AddBatchAsync(IEnumerable<LogEntry> entries, Cancellation
 ### 1.2.0
 
 - 新增短期票据登录。宿主可通过 `IDevLogDashboardTicketService` 创建登录地址或票据，有效期内允许重复、并发登录。
-- 支持独立启用票据认证或与 Basic 并用。登录后通过 Cookie 访问页面和 API，跳转保留展示参数并移除票据。
+- 支持独立启用票据认证或与 Basic 并用。票据会话通过 Bearer 请求头访问 API，不依赖 Cookie。刷新时优先恢复已有会话，浏览器禁用存储时仅在当前页面有效。
 
 查看[完整变更记录](https://github.com/azrng/nuget-packages/blob/master/src/Shared/DevLogDashboard/CHANGELOG.md)。
 

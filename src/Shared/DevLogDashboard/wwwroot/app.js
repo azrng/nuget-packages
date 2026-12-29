@@ -18,14 +18,81 @@ const levels = ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical']
 const datePicker = document.getElementById('datePicker');
 const modal = document.getElementById('logDetailModal');
 
+// 仅票据页面启用会话，普通页面继续使用浏览器原有的 Basic 认证行为。
+const dashboardFetch = createDashboardFetch();
+let statusTimer;
+
+function createDashboardFetch() {
+    const meta = document.querySelector('meta[name="dashboard-session"]');
+    if (!meta) return window.fetch.bind(window);
+
+    let token = meta.content;
+    meta.remove();
+    const url = new URL(location.href);
+    if (!url.pathname.endsWith('/')) url.pathname += '/';
+    for (const key of [...url.searchParams.keys()]) {
+        if (key.toLowerCase() === 'ticket') url.searchParams.delete(key);
+    }
+    url.searchParams.set('resume', '1');
+    history.replaceState(null, '', url);
+
+    const storageKey = 'DevLogDashboard.Session:' + url.pathname;
+    try {
+        if (token) {
+            sessionStorage.setItem(storageKey, token);
+        } else {
+            token = sessionStorage.getItem(storageKey);
+        }
+    } catch {
+        // 跨站内嵌或存储配额受限时，本次页面仍可使用内存中的令牌。
+    }
+
+    function endSession() {
+        window.clearInterval(statusTimer);
+        listRequest?.abort();
+        const message = document.createElement('p');
+        message.setAttribute('role', 'alert');
+        message.textContent = '登录会话不可用，请从管理后台重新打开日志面板。';
+        document.body.replaceChildren(message);
+    }
+
+    if (!token) {
+        document.addEventListener('DOMContentLoaded', endSession);
+        return null;
+    }
+
+    return async (path, options) => {
+        if (!token) throw new Error("登录会话不可用");
+        const response = await fetch(path, {
+            ...options,
+            credentials: 'omit',
+            mode: 'same-origin',
+            redirect: 'error',
+            headers: { Authorization: 'Bearer ' + token }
+        });
+        if (response.status === 401 && token) {
+            try {
+                // 同一标签页的其他面板可能已写入更新的会话。
+                if (sessionStorage.getItem(storageKey) === token) sessionStorage.removeItem(storageKey);
+            } catch {
+                // 存储不可用时只清除内存。
+            }
+            token = null;
+            endSession();
+        }
+        return response;
+    };
+}
+
 // 初始化
 applyDashboardLayout();
 document.addEventListener('DOMContentLoaded', () => {
+    if (!dashboardFetch) return;
     initEventListeners();
     initDateTimeRange(); // 先使用客户端时间初始化
     loadList();
     refreshDashboardStatus(true);
-    window.setInterval(() => refreshDashboardStatus(false), 10000);
+    statusTimer = window.setInterval(() => refreshDashboardStatus(false), 10000);
 });
 
 function applyDashboardLayout() {
@@ -163,7 +230,7 @@ function initDateTimeRange() {
 // 获取服务器时间并更新日期范围
 async function refreshDashboardStatus(updateDateRange) {
     try {
-        const response = await fetch(`${API_BASE}/serverTime`);
+        const response = await dashboardFetch(`${API_BASE}/serverTime`);
         if (!response.ok) return;
 
         const data = await response.json();
@@ -260,7 +327,7 @@ async function loadList() {
         if (currentFilters.startTime) params.set('startTime', new Date(currentFilters.startTime).toISOString());
         if (currentFilters.endTime) params.set('endTime', new Date(currentFilters.endTime).toISOString());
 
-        const response = await fetch(`${API_BASE}/${currentTab}?${params}`, { signal });
+        const response = await dashboardFetch(`${API_BASE}/${currentTab}?${params}`, { signal });
         if (!response.ok) throw new Error(response.status);
         const result = await response.json();
         if (signal.aborted) return;
@@ -488,7 +555,8 @@ function getStatusCodeClass(statusCode) {
 // 查看追踪详情
 async function viewTraceDetail(requestId) {
     try {
-        const response = await fetch(`${API_BASE}/traces/${encodeURIComponent(requestId)}`);
+        const response = await dashboardFetch(`${API_BASE}/traces/${encodeURIComponent(requestId)}`);
+        if (!response.ok) return;
         const logs = await response.json();
 
         // 在弹窗中显示追踪详情

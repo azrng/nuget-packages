@@ -38,31 +38,40 @@ public class TicketAuthenticationTests
         };
     }
 
+    private static async Task<string> ReadToken(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.Contains("Set-Cookie").Should().BeFalse();
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        response.Headers.GetValues("Referrer-Policy").Single().Should().Be("no-referrer");
+        var html = await response.Content.ReadAsStringAsync();
+        const string marker = "name=\"dashboard-session\" content=\"";
+        html.Should().Contain(marker);
+        return html.Split(marker)[1].Split('"')[0];
+    }
+
     [Fact]
-    public async Task Login_PreservesDisplayOptionsAndAuthorizesPageAssetsAndApi()
+    public async Task Login_ProvidesSessionAndReloadOnlyProvidesShell()
     {
         using var server = CreateServer();
         using var client = server.CreateClient();
-        var service = server.Services.GetRequiredService<IDevLogDashboardTicketService>();
-        var url = service.CreateLoginUrl();
+        var url = server.Services.GetRequiredService<IDevLogDashboardTicketService>().CreateLoginUrl();
         url.Should().StartWith("/tools/logs/?ticket=");
-        var response = await client.GetAsync("/portal" + url + "&embed=true&showLogo=false&headerColor=1677ff");
-        response.StatusCode.Should().Be(HttpStatusCode.Found);
-        response.Headers.Location!.OriginalString.Should().Be("/portal/tools/logs/?embed=true&showLogo=false&headerColor=1677ff");
-        response.Headers.CacheControl!.NoStore.Should().BeTrue();
-        response.Headers.GetValues("Referrer-Policy").Single().Should().Be("no-referrer");
-        var cookie = response.Headers.GetValues("Set-Cookie").Single();
-        cookie.Should().Contain("path=/portal/tools/logs").And.Contain("max-age=7200")
-            .And.Contain("secure").And.Contain("httponly").And.Contain("samesite=none");
-
-        foreach (var path in new[] { "/", "/styles.css", "/app.js", "/api/serverTime" })
+        var login = await client.GetAsync("/portal" + url + "&embed=true");
+        var token = await ReadToken(login);
+        token.Should().NotBeNullOrEmpty();
+        (await ReadToken(await client.GetAsync("/portal/tools/logs/?resume=1"))).Should().BeEmpty();
+        foreach (var path in new[] { "/styles.css", "/app.js" })
         {
-            var target = "/portal/tools/logs" + path;
-            (await client.GetAsync(target)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-            using var request = new HttpRequestMessage(HttpMethod.Get, target);
-            request.Headers.Add("Cookie", cookie.Split(';')[0]);
-            (await client.SendAsync(request)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.GetAsync("/portal/tools/logs" + path)).StatusCode.Should().Be(HttpStatusCode.OK);
         }
+        foreach (var path in new[] { "/", "/api/serverTime?resume=1", "/api/logs", "/api/traces" })
+        {
+            (await client.GetAsync("/portal/tools/logs" + path)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        (await client.GetAsync("/portal/tools/logs/api/serverTime")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.GetAsync("http://localhost/tools/logs/api/serverTime")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -75,11 +84,12 @@ public class TicketAuthenticationTests
         var ticket = issuer.Services.GetRequiredService<IDevLogDashboardTicketService>().CreateTicket();
         var responses = await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(_ => client.GetAsync("/tools/logs?ticket=" + ticket)));
-        responses.Should().OnlyContain(r => r.StatusCode == HttpStatusCode.Found);
-        responses[0].Headers.Location!.OriginalString.Should().Be("/tools/logs/");
+        var tokens = await Task.WhenAll(responses.Select(ReadToken));
+        tokens.Should().OnlyHaveUniqueItems();
+        (await responses[0].Content.ReadAsStringAsync()).Should().Contain("<base href=\"/tools/logs/\">");
         using var first = issuer.CreateClient();
-        first.DefaultRequestHeaders.Add("Cookie", responses[0].Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
-        (await first.GetAsync("/tools/logs/")).StatusCode.Should().Be(HttpStatusCode.OK);
+        first.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens[0]);
+        (await first.GetAsync("/tools/logs/api/serverTime")).StatusCode.Should().Be(HttpStatusCode.OK);
         using var isolated = CreateServer();
         using var isolatedClient = isolated.CreateClient();
         (await isolatedClient.GetAsync("/tools/logs/?ticket=" + ticket)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -92,13 +102,13 @@ public class TicketAuthenticationTests
         using var client = server.CreateClient();
         var ticket = server.Services.GetRequiredService<IDevLogDashboardTicketService>().CreateTicket();
         var login = await client.GetAsync("/tools/logs/?ticket=" + ticket);
-        var cookie = login.Headers.GetValues("Set-Cookie").Single().Split(';')[0].Split('=');
-        client.DefaultRequestHeaders.Add("Cookie", cookie[0] + "=" + ticket);
-        (await client.GetAsync("/tools/logs/")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        var token = await ReadToken(login);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+        (await client.GetAsync("/tools/logs/api/serverTime")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
             Convert.ToBase64String(Encoding.UTF8.GetBytes("test:sample")));
         (await client.GetAsync("/tools/logs/")).StatusCode.Should().Be(HttpStatusCode.OK);
-        foreach (var value in new[] { "", "bad!", ticket + "&Ticket=" + ticket, cookie[1], ticket.Insert(15, "a") })
+        foreach (var value in new[] { "", "bad!", ticket + "&Ticket=" + ticket, token, ticket.Insert(15, "a") })
         {
             var rejected = await client.GetAsync("/tools/logs/?ticket=" + value);
             rejected.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -123,10 +133,10 @@ public class TicketAuthenticationTests
         if (!expireTicket)
         {
             var login = await client.GetAsync(url);
-            client.DefaultRequestHeaders.Add("Cookie", login.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await ReadToken(login));
         }
         await Task.Delay(30);
-        (await client.GetAsync(expireTicket ? url : "/tools/logs/")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await client.GetAsync(expireTicket ? url : "/tools/logs/api/serverTime")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
     [Fact]
